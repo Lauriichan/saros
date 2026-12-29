@@ -10,6 +10,11 @@ import org.eclipse.ui.ISelectionListener;
 import org.eclipse.ui.IWorkbenchPart;
 import saros.SarosPluginContext;
 import saros.annotations.Component;
+import saros.communication.InfoManager;
+import saros.editor.annotations.SarosAnnotation;
+import saros.net.xmpp.contact.XMPPContactsService;
+import saros.preferences.PreferenceConstants;
+import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
@@ -41,9 +46,16 @@ public final class ChangeColorAction extends Action implements Disposable {
 
   @Inject private ISarosSessionManager sessionManager;
 
+  @Inject private Preferences preferences;
+
+  @Inject private InfoManager infoManager;
+
+  @Inject private XMPPContactsService contactsService;
+
   public ChangeColorAction() {
     super(Messages.ChangeColorAction_title);
     SarosPluginContext.initComponent(this);
+    SarosAnnotation.configureColorSources(preferences, infoManager, contactsService);
 
     setId(ACTION_ID);
     setToolTipText(Messages.ChangeColorAction_tooltip);
@@ -71,7 +83,8 @@ public final class ChangeColorAction extends Action implements Disposable {
   @Override
   public void run() {
 
-    ColorChooserWizard wizard = new ColorChooserWizard();
+    String initialHex = preferences != null ? preferences.getFavoriteColorHex() : "";
+    ColorChooserWizard wizard = new ColorChooserWizard(initialHex);
 
     WizardDialog dialog = new WizardDialog(SWTUtils.getShell(), wizard);
     dialog.setHelpAvailable(false);
@@ -85,14 +98,33 @@ public final class ChangeColorAction extends Action implements Disposable {
 
     if (session == null) return;
 
+    String hexColor = wizard.getChosenHexColor();
     int colorID = wizard.getChosenColor();
 
-    if (!session.getUnavailableColors().contains(colorID)) session.changeColor(colorID);
-    else
-      MessageDialog.openInformation(
-          SWTUtils.getShell(),
-          Messages.ChangeColorAction_message_title,
-          Messages.ChangeColorAction_message_text);
+    if (preferences != null) {
+      preferences.setFavoriteColorHex(hexColor);
+    }
+    if (infoManager != null) {
+      infoManager.setLocalInfo(
+          PreferenceConstants.USER_COLOR_HEX_KEY, hexColor.isEmpty() ? null : hexColor);
+    }
+
+    int targetColorId = session.getLocalUser().getColorID();
+    if (colorID >= 0 && colorID < SarosAnnotation.SIZE) {
+      if (!session.getUnavailableColors().contains(colorID)) {
+        session.changeColor(colorID);
+        targetColorId = colorID;
+      } else if (hexColor.isEmpty()) {
+        MessageDialog.openInformation(
+            SWTUtils.getShell(),
+            Messages.ChangeColorAction_message_title,
+            Messages.ChangeColorAction_message_text);
+      }
+    }
+
+    if (!hexColor.isEmpty()) {
+      SarosAnnotation.applyCustomColorToEditorsUi(hexColor, targetColorId);
+    }
   }
 
   @Override

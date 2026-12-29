@@ -13,15 +13,17 @@ public class SarosAnnotationColorTest {
     RGB darkBg = new RGB(43, 45, 48);
     RGB brightYellow = new RGB(255, 255, 100);
 
-    RGB contribution = SarosAnnotation.blendRgb(darkBg, brightYellow, 0.18);
-    assertEquals(81, contribution.red);
-    assertEquals(83, contribution.green);
-    assertEquals(57, contribution.blue);
+    RGB contribution =
+        SarosAnnotation.blendRgb(darkBg, brightYellow, SarosAnnotation.CONTRIBUTION_BLEND_RATIO);
+    assertEquals(117, contribution.red);
+    assertEquals(119, contribution.green);
+    assertEquals(66, contribution.blue);
 
-    RGB selection = SarosAnnotation.blendRgb(darkBg, brightYellow, 0.28);
-    assertEquals(102, selection.red);
-    assertEquals(104, selection.green);
-    assertEquals(63, selection.blue);
+    RGB selection =
+        SarosAnnotation.blendRgb(darkBg, brightYellow, SarosAnnotation.SELECTION_BLEND_RATIO);
+    assertEquals(170, selection.red);
+    assertEquals(171, selection.green);
+    assertEquals(79, selection.blue);
   }
 
   @Test

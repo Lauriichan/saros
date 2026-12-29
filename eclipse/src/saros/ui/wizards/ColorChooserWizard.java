@@ -7,9 +7,14 @@ import saros.ui.wizards.pages.ColorChooserWizardPage;
 
 public class ColorChooserWizard extends Wizard {
 
-  private ColorChooserWizardPage colorChooserWizardPage = new ColorChooserWizardPage(true);
+  private final ColorChooserWizardPage colorChooserWizardPage;
 
   public ColorChooserWizard() {
+    this("");
+  }
+
+  public ColorChooserWizard(String initialHexColor) {
+    this.colorChooserWizardPage = new ColorChooserWizardPage(true, initialHexColor);
     setWindowTitle(Messages.ChangeColorWizard_title);
     setHelpAvailable(false);
     setNeedsProgressMonitor(false);
@@ -32,6 +37,10 @@ public class ColorChooserWizard extends Wizard {
 
   public int getChosenColor() {
     return colorChooserWizardPage.getSelectedColor();
+  }
+
+  public String getChosenHexColor() {
+    return colorChooserWizardPage.getSelectedHexColor();
   }
 
   @Override

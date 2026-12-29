@@ -9,11 +9,13 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Vector;
+import javax.swing.ImageIcon;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.TreePath;
 import saros.SarosPluginContext;
 import saros.filesystem.IReferencePoint;
+import saros.intellij.editor.colorstorage.ColorManager;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.views.SarosMainPanelView;
 import saros.repackaged.picocontainer.annotations.Inject;
@@ -314,6 +316,11 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
 
     public User getUser() {
       return user;
+    }
+
+    @Override
+    public ImageIcon getIcon() {
+      return ColorManager.createColorSwatchIcon(ColorManager.getUserColor(user));
     }
 
     /**

@@ -19,7 +19,6 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.DefaultListModel;
 import javax.swing.JButton;
-import javax.swing.JColorChooser;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.event.DocumentEvent;
@@ -33,6 +32,7 @@ import saros.communication.InfoManager;
 import saros.intellij.SarosComponent;
 import saros.intellij.editor.colorstorage.ColorManager;
 import saros.intellij.preferences.IntelliJPreferences;
+import saros.intellij.ui.dialogs.ChangeColorDialog;
 import saros.net.xmpp.JID;
 import saros.preferences.IPreferenceStore;
 import saros.preferences.PreferenceConstants;
@@ -170,15 +170,11 @@ public class SarosConfigurable implements SearchableConfigurable {
     JButton chooseColorButton = new JButton("Choose...");
     chooseColorButton.addActionListener(
         e -> {
-          Color initial = ColorManager.parseHexColor(colorHexField.getText());
-          Color picked =
-              JColorChooser.showDialog(
-                  rootPanel,
-                  "Choose Saros User Color",
-                  initial != null ? initial : new Color(0x4A, 0x90, 0xE2));
-          if (picked != null) {
-            colorHexField.setText(
-                String.format("#%02X%02X%02X", picked.getRed(), picked.getGreen(), picked.getBlue()));
+          ChangeColorDialog dialog =
+              new ChangeColorDialog(
+                  null, rootPanel, colorHexField.getText(), ColorManager.getDefaultPaletteColor(0));
+          if (dialog.showAndGet()) {
+            colorHexField.setText(dialog.getSelectedHex());
           }
         });
 

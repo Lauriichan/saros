@@ -191,6 +191,11 @@ public class SessionAndContactsTreeView extends JTree implements Disposable {
     expandPath(new TreePath(contactTreeRootNode.getPath()));
   }
 
+  @NotNull
+  Project getProject() {
+    return project;
+  }
+
   protected ContactTreeRootNode getContactTreeRootNode() {
     return contactTreeRootNode;
   }

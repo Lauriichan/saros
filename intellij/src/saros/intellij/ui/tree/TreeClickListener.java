@@ -14,12 +14,14 @@ import saros.session.User;
 
 /** Tree click listener for showing {@link StartSessionContactPopMenu} or {@link SessionPopMenu}. */
 public class TreeClickListener extends MouseAdapter {
+  private final SessionAndContactsTreeView treeView;
   private JTree tree;
 
   @Inject private ISarosSessionManager sessionManager;
 
   public TreeClickListener(SessionAndContactsTreeView treeView) {
     SarosPluginContext.initComponent(this);
+    this.treeView = treeView;
     tree = treeView;
   }
 
@@ -73,8 +75,8 @@ public class TreeClickListener extends MouseAdapter {
         User user = userInfo.getUser();
         ISarosSession sarosSession = sessionManager.getSession();
 
-        if (!user.equals(sarosSession.getLocalUser())) {
-          SessionPopMenu menu = new SessionPopMenu(user, sarosSession);
+        if (sarosSession != null) {
+          SessionPopMenu menu = new SessionPopMenu(user, sarosSession, treeView);
           menu.show(e.getComponent(), e.getX(), e.getY());
         }
 

@@ -12,6 +12,10 @@ import org.eclipse.ui.editors.text.EditorsUI;
 import org.eclipse.ui.texteditor.AbstractTextEditor;
 import org.eclipse.ui.texteditor.AnnotationPreference;
 import org.eclipse.ui.texteditor.AnnotationPreferenceLookup;
+import saros.communication.InfoManager;
+import saros.net.xmpp.contact.XMPPContact;
+import saros.net.xmpp.contact.XMPPContactsService;
+import saros.preferences.PreferenceConstants;
 import saros.preferences.Preferences;
 import saros.session.User;
 
@@ -28,6 +32,23 @@ public abstract class SarosAnnotation extends Annotation {
    * the plugin.xml file.
    */
   public static final int SIZE = 5;
+
+  /** Selection background tint ratio (60% user color over 40% editor background). */
+  public static final double SELECTION_BLEND_RATIO = 0.60;
+
+  /** Contribution background tint ratio (35% user color over 65% editor background). */
+  public static final double CONTRIBUTION_BLEND_RATIO = 0.35;
+
+  private static volatile Preferences colorPreferences;
+  private static volatile InfoManager colorInfoManager;
+  private static volatile XMPPContactsService colorContactsService;
+
+  public static void configureColorSources(
+      Preferences preferences, InfoManager infoManager, XMPPContactsService contactsService) {
+    colorPreferences = preferences;
+    colorInfoManager = infoManager;
+    colorContactsService = contactsService;
+  }
 
   /**
    * Source of this annotation (JID).
@@ -64,7 +85,72 @@ public abstract class SarosAnnotation extends Annotation {
    * @see #getUserColor(int)
    */
   public static Color getUserColor(User user) {
+    if (user != null) {
+      RGB custom = resolveCustomHexRgb(user);
+      if (custom != null) {
+        return new Color(Display.getDefault(), custom);
+      }
+    }
     return getUserColor(user.getColorID());
+  }
+
+  /** Resolves a user's custom hex RGB from local preferences or remote {@link InfoManager}. */
+  public static RGB resolveCustomHexRgb(User user) {
+    if (user == null) {
+      return null;
+    }
+    if (user.isLocal() && colorPreferences != null) {
+      return parseHexRgb(colorPreferences.getFavoriteColorHex());
+    }
+    if (!user.isLocal() && colorInfoManager != null && colorContactsService != null) {
+      XMPPContact contact = colorContactsService.getContact(user.getJID().getBase()).orElse(null);
+      if (contact != null) {
+        String hex =
+            colorInfoManager
+                .getRemoteInfo(contact, PreferenceConstants.USER_COLOR_HEX_KEY)
+                .orElse("");
+        return parseHexRgb(hex);
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Applies a custom hex color (softly tinted onto the active editor background) directly into
+   * Eclipse's {@link EditorsUI} preference store for the given {@code colorId} so annotation
+   * painters update immediately.
+   */
+  public static void applyCustomColorToEditorsUi(String hex, int colorId) {
+    RGB custom = parseHexRgb(hex);
+    if (custom == null || colorId < 0 || colorId >= SIZE) {
+      return;
+    }
+
+    IPreferenceStore store = EditorsUI.getPreferenceStore();
+    AnnotationPreferenceLookup lookup = EditorsUI.getAnnotationPreferenceLookup();
+    RGB bg = getEditorBackgroundRgb();
+
+    updateAnnotationPrefColor(
+        store, lookup, SelectionAnnotation.TYPE, colorId, blendRgb(bg, custom, SELECTION_BLEND_RATIO));
+    updateAnnotationPrefColor(
+        store,
+        lookup,
+        ContributionAnnotation.TYPE,
+        colorId,
+        blendRgb(bg, custom, CONTRIBUTION_BLEND_RATIO));
+    updateAnnotationPrefColor(store, lookup, ViewportAnnotation.TYPE, colorId, custom);
+  }
+
+  private static void updateAnnotationPrefColor(
+      IPreferenceStore store,
+      AnnotationPreferenceLookup lookup,
+      String type,
+      int colorId,
+      RGB rgb) {
+    AnnotationPreference ap = lookup.getAnnotationPreference(getNumberedType(type, colorId));
+    if (ap != null) {
+      PreferenceConverter.setValue(store, ap.getColorPreferenceKey(), rgb);
+    }
   }
 
   /**
@@ -117,9 +203,9 @@ public abstract class SarosAnnotation extends Annotation {
           "annotation '" + typeToLookup + "' does not have a default color");
 
     if (SelectionAnnotation.TYPE.equals(type)) {
-      rgb = blendRgb(getEditorBackgroundRgb(), rgb, 0.28);
+      rgb = blendRgb(getEditorBackgroundRgb(), rgb, SELECTION_BLEND_RATIO);
     } else if (ContributionAnnotation.TYPE.equals(type)) {
-      rgb = blendRgb(getEditorBackgroundRgb(), rgb, 0.18);
+      rgb = blendRgb(getEditorBackgroundRgb(), rgb, CONTRIBUTION_BLEND_RATIO);
     }
 
     return new Color(Display.getDefault(), rgb);

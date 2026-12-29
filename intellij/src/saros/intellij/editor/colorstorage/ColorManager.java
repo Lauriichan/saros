@@ -5,10 +5,14 @@ import com.intellij.openapi.editor.HighlighterColors;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import javax.swing.ImageIcon;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import saros.communication.InfoManager;
@@ -71,12 +75,66 @@ public final class ColorManager {
   }
 
   /** Blend ratios for readable highlights on both dark and light editor themes. */
-  public static final double SELECTION_BLEND_RATIO = 0.32;
-  public static final double CONTRIBUTION_BLEND_RATIO = 0.18;
+  public static final double SELECTION_BLEND_RATIO = 0.60;
+  public static final double CONTRIBUTION_BLEND_RATIO = 0.35;
 
   private static final Color FALLBACK_DARK_BACKGROUND = new Color(0x2B, 0x2D, 0x30);
 
+  /** Default palette colors for participants without a custom hex color, indexed by color ID. */
+  private static final Color[] DEFAULT_PALETTE_COLORS = {
+    new Color(0x2E, 0xA3, 0xB0),
+    new Color(0xC9, 0xB8, 0x34),
+    new Color(0x6F, 0xB8, 0x2A),
+    new Color(0xC9, 0x4A, 0x42),
+    new Color(0x52, 0x72, 0xC9)
+  };
+
+  private static final Color DEFAULT_FALLBACK_COLOR = new Color(0x80, 0x80, 0x80);
+  private static final int SWATCH_SIZE = 12;
+
   private ColorManager() {}
+
+  /** Returns the default palette color for the given {@code colorId}. */
+  @NotNull
+  public static Color getDefaultPaletteColor(int colorId) {
+    if (colorId >= 0 && colorId < DEFAULT_PALETTE_COLORS.length) {
+      return DEFAULT_PALETTE_COLORS[colorId];
+    }
+    return DEFAULT_FALLBACK_COLOR;
+  }
+
+  /**
+   * Returns the effective display color for {@code user}: their custom hex color if configured,
+   * otherwise the default palette color for {@link User#getColorID()}.
+   */
+  @NotNull
+  public static Color getUserColor(@NotNull User user) {
+    Color custom = getCustomUserColor(user);
+    return custom != null ? custom : getDefaultPaletteColor(user.getColorID());
+  }
+
+  /** Formats {@code color} as an uppercase {@code #RRGGBB} hex string. */
+  @NotNull
+  public static String toHexString(@NotNull Color color) {
+    return String.format("#%02X%02X%02X", color.getRed(), color.getGreen(), color.getBlue());
+  }
+
+  /** Creates a compact 12x12 rounded color swatch icon with a subtle border. */
+  @NotNull
+  public static ImageIcon createColorSwatchIcon(@NotNull Color color) {
+    BufferedImage img = new BufferedImage(SWATCH_SIZE, SWATCH_SIZE, BufferedImage.TYPE_INT_ARGB);
+    Graphics2D g2 = img.createGraphics();
+    try {
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      g2.setColor(color);
+      g2.fillRoundRect(1, 1, SWATCH_SIZE - 2, SWATCH_SIZE - 2, 4, 4);
+      g2.setColor(new Color(0, 0, 0, 90));
+      g2.drawRoundRect(1, 1, SWATCH_SIZE - 2, SWATCH_SIZE - 2, 4, 4);
+    } finally {
+      g2.dispose();
+    }
+    return new ImageIcon(img);
+  }
 
   /** Blends {@code accent} into {@code background} using {@code ratio} in {@code [0, 1]}. */
   @NotNull
