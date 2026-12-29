@@ -16,11 +16,6 @@ buildSrc/.gradle
 /server/lib/
 /server/instr/
 /server/report/
-/eclipse/update/logs.zip
-/eclipse/update/features/
-/eclipse/update/plugins/
-/eclipse/update/artifacts.jar
-/eclipse/update/content.jar
 /stf/src/saros/stf/client/configuration.properties
 /eclipse/lib
 /eclipse/log4j2.xml
@@ -58,3 +53,6 @@ buildSrc/.gradle
 # LSP
 lsp/.classpath
 lsp/build
+
+# IntelliJ Platform Gradle Plugin cache
+.intellijPlatform/

@@ -1,10 +1,12 @@
 package saros.intellij.ui.menu;
 
+import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
+import org.jetbrains.annotations.NotNull;
 import java.text.MessageFormat;
 import java.util.Collections;
 import java.util.HashSet;
@@ -12,10 +14,14 @@ import java.util.List;
 import java.util.Set;
 import org.apache.log4j.Logger;
 import saros.core.ui.util.CollaborationUtils;
+import saros.filesystem.ShareSelectionFilter;
+import saros.filesystem.ShareSelectionRegistry;
+import saros.intellij.SarosComponent;
 import saros.filesystem.IReferencePoint;
 import saros.intellij.context.SharedIDEContext;
 import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.ui.Messages;
+import saros.intellij.ui.dialogs.ShareResourcesDialog;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.util.NotificationPanel;
 import saros.net.xmpp.JID;
@@ -43,7 +49,14 @@ public class ShareWithUserAction extends AnAction {
   }
 
   @Override
-  public void actionPerformed(AnActionEvent event) {
+  public @NotNull ActionUpdateThread getActionUpdateThread() {
+    return ActionUpdateThread.BGT;
+  }
+
+  @Override
+  public void actionPerformed(@NotNull AnActionEvent event) {
+    SarosComponent.ensureInitialized();
+
     Project project = event.getProject();
     if (project == null) {
       throw new IllegalStateException(
@@ -71,6 +84,13 @@ public class ShareWithUserAction extends AnAction {
 
       return;
     }
+
+    ShareSelectionFilter filter =
+        ShareResourcesDialog.showAndBuildFilter(project, (IntellijReferencePoint) referencePoint);
+    if (filter == null) {
+      return;
+    }
+    ShareSelectionRegistry.setFilter(referencePoint, filter);
 
     Set<IReferencePoint> referencePoints = new HashSet<>();
     referencePoints.add(referencePoint);

@@ -87,6 +87,103 @@ public class FileListTest {
   }
 
   @Test
+  public void testCreateFileListSkipsIgnoredFolderWithoutRecursing() throws IOException {
+    IReferencePoint refPoint = EasyMock.createMock(IReferencePoint.class);
+    IFolder ignoredFolder = EasyMock.createMock(IFolder.class);
+    IFile keptFile = EasyMock.createMock(IFile.class);
+
+    EasyMock.expect(ignoredFolder.isIgnored()).andReturn(true).anyTimes();
+    EasyMock.expect(ignoredFolder.exists()).andReturn(true).anyTimes();
+    // members() must NOT be called on an ignored folder!
+    EasyMock.expect(keptFile.isIgnored()).andReturn(false).anyTimes();
+    EasyMock.expect(keptFile.exists()).andReturn(true).anyTimes();
+    EasyMock.expect(keptFile.getType()).andReturn(FILE).anyTimes();
+    EasyMock.expect(keptFile.getReferencePoint()).andReturn(refPoint).anyTimes();
+    EasyMock.expect(keptFile.getReferencePointRelativePath()).andReturn(Paths.get("Main.java")).anyTimes();
+    EasyMock.expect(keptFile.getCharset()).andReturn("UTF-8").anyTimes();
+    EasyMock.expect(keptFile.getContents()).andAnswer(() -> new ByteArrayInputStream("class Main {}".getBytes())).anyTimes();
+    EasyMock.expect(refPoint.getName()).andReturn("proj").anyTimes();
+    EasyMock.expect(refPoint.members()).andReturn(Arrays.asList(ignoredFolder, keptFile)).anyTimes();
+
+    EasyMock.replay(refPoint, ignoredFolder, keptFile);
+
+    FileList list = FileListFactory.createFileList(refPoint, null, null);
+    assertEquals(Collections.singletonList("Main.java"), list.getPaths());
+    EasyMock.verify(ignoredFolder);
+  }
+
+  @Test
+  public void testCreateFileListDescendsIntoExcludedFolderWithIncludedChildren() throws IOException {
+    saros.filesystem.ShareSelectionFilter filter =
+        new saros.filesystem.ShareSelectionFilter(
+            new HashSet<>(
+                Arrays.asList(
+                    Paths.get("gradle/libs.versions.toml"),
+                    Paths.get("gradle/wrapper"))),
+            Collections.singleton(Paths.get("gradle")),
+            true);
+
+    IReferencePoint refPoint = EasyMock.createMock(IReferencePoint.class);
+    IFolder gradleFolder = EasyMock.createMock(IFolder.class);
+    IFile libsToml = EasyMock.createMock(IFile.class);
+    IFolder wrapperFolder = EasyMock.createMock(IFolder.class);
+    IFile wrapperProps = EasyMock.createMock(IFile.class);
+    IFile otherFile = EasyMock.createMock(IFile.class);
+
+    EasyMock.expect(refPoint.getName()).andReturn("proj").anyTimes();
+    EasyMock.expect(refPoint.members()).andReturn(Collections.singletonList(gradleFolder)).anyTimes();
+
+    EasyMock.expect(gradleFolder.isIgnored())
+        .andAnswer(() -> filter.apply(Paths.get("gradle"), false))
+        .anyTimes();
+    EasyMock.expect(gradleFolder.exists()).andReturn(true).anyTimes();
+    EasyMock.expect(gradleFolder.getType()).andReturn(FOLDER).anyTimes();
+    EasyMock.expect(gradleFolder.getReferencePointRelativePath()).andReturn(Paths.get("gradle")).anyTimes();
+    EasyMock.expect(gradleFolder.members()).andReturn(Arrays.asList(libsToml, wrapperFolder, otherFile)).anyTimes();
+
+    EasyMock.expect(libsToml.isIgnored())
+        .andAnswer(() -> filter.apply(Paths.get("gradle/libs.versions.toml"), false))
+        .anyTimes();
+    EasyMock.expect(libsToml.exists()).andReturn(true).anyTimes();
+    EasyMock.expect(libsToml.getType()).andReturn(FILE).anyTimes();
+    EasyMock.expect(libsToml.getReferencePoint()).andReturn(refPoint).anyTimes();
+    EasyMock.expect(libsToml.getReferencePointRelativePath()).andReturn(Paths.get("gradle/libs.versions.toml")).anyTimes();
+    EasyMock.expect(libsToml.getCharset()).andReturn("UTF-8").anyTimes();
+    EasyMock.expect(libsToml.getContents()).andAnswer(() -> new ByteArrayInputStream("[versions]".getBytes())).anyTimes();
+
+    EasyMock.expect(wrapperFolder.isIgnored())
+        .andAnswer(() -> filter.apply(Paths.get("gradle/wrapper"), false))
+        .anyTimes();
+    EasyMock.expect(wrapperFolder.exists()).andReturn(true).anyTimes();
+    EasyMock.expect(wrapperFolder.getType()).andReturn(FOLDER).anyTimes();
+    EasyMock.expect(wrapperFolder.getReferencePointRelativePath()).andReturn(Paths.get("gradle/wrapper")).anyTimes();
+    EasyMock.expect(wrapperFolder.members()).andReturn(Collections.singletonList(wrapperProps)).anyTimes();
+
+    EasyMock.expect(wrapperProps.isIgnored())
+        .andAnswer(() -> filter.apply(Paths.get("gradle/wrapper/gradle-wrapper.properties"), false))
+        .anyTimes();
+    EasyMock.expect(wrapperProps.exists()).andReturn(true).anyTimes();
+    EasyMock.expect(wrapperProps.getType()).andReturn(FILE).anyTimes();
+    EasyMock.expect(wrapperProps.getReferencePoint()).andReturn(refPoint).anyTimes();
+    EasyMock.expect(wrapperProps.getReferencePointRelativePath()).andReturn(Paths.get("gradle/wrapper/gradle-wrapper.properties")).anyTimes();
+    EasyMock.expect(wrapperProps.getCharset()).andReturn("UTF-8").anyTimes();
+    EasyMock.expect(wrapperProps.getContents()).andAnswer(() -> new ByteArrayInputStream("distributionUrl=x".getBytes())).anyTimes();
+
+    EasyMock.expect(otherFile.isIgnored())
+        .andAnswer(() -> filter.apply(Paths.get("gradle/other.txt"), false))
+        .anyTimes();
+    EasyMock.expect(otherFile.exists()).andReturn(true).anyTimes();
+
+    EasyMock.replay(refPoint, gradleFolder, libsToml, wrapperFolder, wrapperProps, otherFile);
+
+    FileList list = FileListFactory.createFileList(refPoint, null, null);
+    Set<String> paths = new HashSet<>(list.getPaths());
+    assertTrue(paths.contains("gradle/libs.versions.toml"));
+    assertTrue(paths.contains("gradle/wrapper/gradle-wrapper.properties"));
+    assertEquals(2, paths.size());
+  }
+
+  @Test
   public void testToXmlAndBack() throws Exception {
     List<String> files = new ArrayList<String>();
     StringBuilder builder = new StringBuilder();

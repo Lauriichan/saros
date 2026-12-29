@@ -10,6 +10,7 @@ import com.intellij.openapi.vfs.VirtualFile;
 import java.awt.Dimension;
 import java.awt.Window;
 import java.io.IOException;
+import java.nio.file.Paths;
 import java.text.MessageFormat;
 import java.util.HashMap;
 import java.util.List;
@@ -19,6 +20,8 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import saros.SarosPluginContext;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.ShareSelectionFilter;
+import saros.filesystem.ShareSelectionRegistry;
 import saros.filesystem.checksum.IChecksumCache;
 import saros.intellij.context.SharedIDEContext;
 import saros.intellij.editor.DocumentAPI;
@@ -26,6 +29,7 @@ import saros.intellij.editor.ProjectAPI;
 import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.runtime.FilesystemRunner;
 import saros.intellij.ui.Messages;
+import saros.intellij.ui.dialogs.ShareResourcesDialog;
 import saros.intellij.ui.util.NotificationPanel;
 import saros.intellij.ui.widgets.progress.ProgressMonitorAdapter;
 import saros.intellij.ui.wizards.pages.HeaderPanel;
@@ -45,6 +49,7 @@ import saros.negotiation.NegotiationTools;
 import saros.negotiation.NegotiationTools.CancelLocation;
 import saros.negotiation.ResourceNegotiation;
 import saros.negotiation.ResourceNegotiationData;
+import saros.negotiation.additional_resource_data.ProjectType;
 import saros.net.xmpp.JID;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
@@ -516,6 +521,24 @@ public class AddReferencePointToSessionWizard extends Wizard {
 
     if (triggered) return;
 
+    ResourceNegotiationData negotiationData = negotiation.getResourceNegotiationData(remoteReferencePointID);
+    IReferencePoint targetRefPoint = localReferencePoints.get(remoteReferencePointID);
+    if (negotiationData != null && targetRefPoint instanceof IntellijReferencePoint) {
+      IntellijReferencePoint intellijRefPoint = (IntellijReferencePoint) targetRefPoint;
+      ShareSelectionFilter filter =
+          ShareResourcesDialog.showForIncomingFileList(
+              project,
+              remoteReferencePointName,
+              negotiationData.getFileList(),
+              Paths.get(intellijRefPoint.getVirtualFile().getPath()));
+      if (filter == null) {
+        cancelNegotiation("Resource selection canceled by user");
+        close();
+        return;
+      }
+      ShareSelectionRegistry.setFilter(targetRefPoint, filter);
+    }
+
     triggered = true;
 
     ProgressManager.getInstance()
@@ -541,9 +564,15 @@ public class AddReferencePointToSessionWizard extends Wizard {
                       Messages.AddReferencePointToSessionWizard_negotiation_error_title);
 
                 } else if (status == ResourceNegotiation.Status.OK) {
-                  NotificationPanel.showInformation(
-                      Messages.AddReferencePointToSessionWizard_negotiation_successful_message,
-                      Messages.AddReferencePointToSessionWizard_negotiation_successful_title);
+                  if (negotiationData != null && targetRefPoint instanceof IntellijReferencePoint) {
+                    ProjectType projectType = ProjectType.resolve(negotiationData);
+                    IntellijProjectImporter.configureAfterSync(
+                        project,
+                        ((IntellijReferencePoint) targetRefPoint).getVirtualFile(),
+                        projectType);
+                  }
+                  log.info(
+                      Messages.AddReferencePointToSessionWizard_negotiation_successful_message);
 
                 } else
                   NotificationPanel.showError(

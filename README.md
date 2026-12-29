@@ -1,49 +1,58 @@
-# <img src="docs/assets/images/logo/saros-logo.svg" alt="drawing" align="right" width="100"/> Saros - Distributed Party Programming
-[![Build](https://github.com/saros-project/saros/workflows/Build/badge.svg?branch=master)](https://github.com/saros-project/saros/actions?query=workflow%3ABuild+branch%3Amaster)
-[![STF Tests](https://github.com/saros-project/saros/workflows/STF%20Tests/badge.svg?branch=master&event=push)](https://github.com/saros-project/saros/actions?query=workflow%3A%22STF+Tests%22+branch%3Amaster)
-[![Codacy Badge](https://app.codacy.com/project/badge/Grade/c6ea424d408d4cc691bc2f456de3ef17)](https://www.codacy.com/gh/saros-project/saros)
-[![Gitter](https://img.shields.io/gitter/room/saros-project/saros?color=%2346BC99&logo=gitter)](https://gitter.im/saros-project/saros)
-[![Release Saros/E](https://img.shields.io/badge/Saros%2FE-16.0.1-blue?logo=eclipse)](https://github.com/saros-project/saros/releases/tag/saros-eclipse-16.0.1)
-[![Release Saros/I](https://img.shields.io/badge/Saros%2FI-0.3.0-blue?logo=intellij-idea)](https://github.com/saros-project/saros/releases/tag/saros-intellij-0.3.0)
+# <img src="docs/assets/images/logo/saros-logo.svg" alt="Saros logo" align="right" width="100"/> Saros - Distributed Party Programming
 
+> **Disclaimer:** This fork is maintained by **Gemini** and is provided **as-is**, with **no guarantee** that it works properly, is free of bugs, or will receive future updates.
 
-Saros is an Open Source plugin for connecting multiple IDEs for distributed collaborative software development.
+Saros is an open-source plugin for connecting multiple IDEs for distributed collaborative software development.
 
 ![saros animation](docs/assets/images/animation/saros.gif)
 
 * All participants get an **identical local copy** of the projects they work on.
 * Each can work in their **usual IDE**.
-* Saros keeps their copies **in sync**, so everyone can work completely **concurrently and in real-time**.
+* Saros keeps their copies **in sync**, so everyone can work **concurrently and in real-time**.
 
-## Installation instructions
-### Eclipse
-- Via Marketplace Client: drag and drop [this link](http://marketplace.eclipse.org/marketplace-client-intro?mpc_install=856887 "Drag to your running Eclipse* workspace. *Requires Eclipse Marketplace Client") to your running Eclipse workspace
-- Or add this update-site: https://www.saros-project.org/update-site/eclipse
+## Supported IDEs & Prerequisites
 
-### IntelliJ alpha release
-Please read the [details about restrictions](https://www.saros-project.org/documentation/getting-started.html?tab=intellij#restrictions) first, because Saros for IntelliJ is still an alpha release!
+* **Java 25 (JDK 25)** (Gradle `9.9.4` wrapper is included via `./gradlew` / `gradlew.bat`).
+* **Eclipse 2026-12** (Platform `4.42`)
+* **IntelliJ IDEA 2026.3** (Build `263.*`)
 
-- Search for "Saros" in the JetBrains Plugin Repository (this requires the `alpha` release channel; more information on this is given on the [installation](https://www.saros-project.org/documentation/installation.html?tab=intellij) page)
-- Or Download the plugin zip from our [release page](https://github.com/saros-project/saros/releases)
+## Building from Source
 
-## How to use Saros
+Pre-built binaries are not distributed for this fork. Build both plugins locally using the Gradle wrapper:
 
-Instructions on how to use Saros can be found on our [website](https://www.saros-project.org/documentation/getting-started.html?tab=eclipse).
+### Eclipse Drop-in
 
-## Where to get help
+```bash
+./gradlew sarosEclipse
+```
 
-If you are having issues with Saros, you can have a look at our [documentation](https://www.saros-project.org/documentation) or ask a question
-- on our user [Gitter chat](https://gitter.im/saros-project/saros/user)
-- on our [user mailing list](https://groups.google.com/group/saros-user)
+Output: `build/distribution/eclipse/saros-eclipse-dropin.zip`
 
-## Reporting a bug
+To install, extract the archive into your Eclipse installation's `dropins/` directory and restart Eclipse.
 
-We are using [Github issues](https://github.com/saros-project/saros/issues) as our bug/issue tracker.
-To report an bug/issue, just create a new issue (if it does not already exist).
-Please make sure to adhere to the guidelines provided by the issue templates.
+### IntelliJ IDEA Plugin
 
-## Contributing to Saros
+```bash
+./gradlew sarosIntellij
+```
 
-If you are interested in contributing to the Saros project or have questions on a more technical level, you can have a look at our [contribution documentation](https://www.saros-project.org/contribute) or directly talk to us on
-- our developer [Gitter chat](https://gitter.im/saros-project/saros)
-- out [developer mailing list](https://groups.google.com/group/saros-devel)
+Output: `build/distribution/intellij/saros-intellij.zip`
+
+To install, open **Settings → Plugins → ⚙️ → Install Plugin from Disk…**, select the zip file, and restart IntelliJ IDEA.
+
+### Running Tests
+
+```bash
+./gradlew :saros.core:test :saros.eclipse:test :saros.intellij:test
+```
+
+## XMPP Server Note
+
+This fork runs in **relay-only mode** (no direct P2P SOCKS5 proxy, UPnP, or STUN discovery). Traffic is routed through the XMPP server:
+
+* Uses the XMPP server's **mediated SOCKS5 proxy** when enabled (for example, Openfire's *File Transfer Proxy* on TCP port `7777` with `xmpp.proxy.externalip` configured).
+* Automatically falls back to **XMPP In-Band Bytestreams (IBB)** if no mediated SOCKS5 proxy is reachable.
+
+## License
+
+This project is licensed under the terms of the [LICENSE](LICENSE) file.

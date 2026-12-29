@@ -12,6 +12,8 @@ import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.TreePath;
 import saros.SarosPluginContext;
+import saros.intellij.ui.sounds.SoundPlayer;
+import saros.intellij.ui.sounds.Sounds;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.views.SarosMainPanelView;
 import saros.net.xmpp.JID;
@@ -127,7 +129,12 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
       return;
     }
 
+    boolean wasOnline = contactInfo.lastKnownOnline;
     contactInfo.updateStatusIcon();
+    boolean nowOnline = contactInfo.lastKnownOnline;
+    if (wasOnline != nowOnline) {
+      SoundPlayer.playSound(nowOnline ? Sounds.USER_ONLINE : Sounds.USER_OFFLINE);
+    }
 
     sortEntries();
 
@@ -242,6 +249,7 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
   static final class ContactInfo extends LeafInfo {
 
     private final XMPPContact xmppContact;
+    private boolean lastKnownOnline;
 
     private ContactInfo(XMPPContact xmppContact) {
       super(xmppContact.getDisplayableName());
@@ -259,7 +267,8 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
     }
 
     private void updateStatusIcon() {
-      if (isOnline()) {
+      lastKnownOnline = isOnline();
+      if (lastKnownOnline) {
         setIcon(IconManager.CONTACT_ONLINE_ICON);
       } else {
         setIcon(IconManager.CONTACT_OFFLINE_ICON);

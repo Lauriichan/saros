@@ -172,6 +172,67 @@ public abstract class Preferences {
   }
 
   /**
+   * Returns the user's preferred custom hex color in {@code #RRGGBB} format, or an empty string if
+   * none is configured or the stored value is invalid.
+   */
+  public String getFavoriteColorHex() {
+    return normalizeHexColor(store.getString(PreferenceConstants.FAVORITE_SESSION_COLOR_HEX));
+  }
+
+  /**
+   * Stores the user's preferred custom hex color after normalizing it to {@code #RRGGBB}. Passing
+   * {@code null}, empty string, or an invalid value clears it to {@code ""}.
+   */
+  public void setFavoriteColorHex(String hex) {
+    store.setValue(PreferenceConstants.FAVORITE_SESSION_COLOR_HEX, normalizeHexColor(hex));
+  }
+
+  /**
+   * Validates and normalizes a hex color string to uppercase {@code #RRGGBB}. Accepts {@code
+   * #RRGGBB}, {@code RRGGBB}, {@code #RGB}, or {@code RGB}. Returns {@code ""} for {@code null},
+   * blank, or invalid input.
+   */
+  public static String normalizeHexColor(String input) {
+    if (input == null) {
+      return "";
+    }
+
+    String trimmed = input.trim();
+    if (trimmed.isEmpty()) {
+      return "";
+    }
+
+    if (trimmed.startsWith("#")) {
+      trimmed = trimmed.substring(1);
+    }
+
+    if (trimmed.length() == 3) {
+      char r = trimmed.charAt(0);
+      char g = trimmed.charAt(1);
+      char b = trimmed.charAt(2);
+      if (!isHexDigit(r) || !isHexDigit(g) || !isHexDigit(b)) {
+        return "";
+      }
+      return ("#" + r + r + g + g + b + b).toUpperCase(java.util.Locale.ROOT);
+    }
+
+    if (trimmed.length() == 6) {
+      for (int i = 0; i < 6; i++) {
+        if (!isHexDigit(trimmed.charAt(i))) {
+          return "";
+        }
+      }
+      return ("#" + trimmed).toUpperCase(java.util.Locale.ROOT);
+    }
+
+    return "";
+  }
+
+  private static boolean isHexDigit(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+  }
+
+  /**
    * Returns the preference for instant session start feature.
    *
    * @return true if instant session start is preferred

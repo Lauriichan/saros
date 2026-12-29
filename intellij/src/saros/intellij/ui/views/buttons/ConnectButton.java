@@ -5,6 +5,7 @@ import com.intellij.openapi.ui.JBMenuItem;
 import com.intellij.openapi.ui.JBPopupMenu;
 import com.intellij.openapi.util.TextRange;
 import java.text.MessageFormat;
+import java.util.List;
 import java.util.Scanner;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
@@ -13,15 +14,19 @@ import org.jetbrains.annotations.NotNull;
 import saros.SarosPluginContext;
 import saros.account.XMPPAccount;
 import saros.account.XMPPAccountStore;
+import saros.communication.connection.ConnectionHandler;
 import saros.exceptions.IllegalAWTContextException;
 import saros.intellij.ui.Messages;
 import saros.intellij.ui.actions.AbstractSarosAction;
 import saros.intellij.ui.actions.ConnectServerAction;
 import saros.intellij.ui.actions.DisconnectServerAction;
+import saros.intellij.ui.dialogs.RemoveAccountDialog;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.util.SafeDialogUtils;
 import saros.net.xmpp.JID;
 import saros.repackaged.picocontainer.annotations.Inject;
+import saros.session.ISarosSessionManager;
+import saros.util.ThreadUtils;
 
 /** Implementation of connect XMPP/jabber server button */
 public class ConnectButton extends AbstractToolbarButton {
@@ -35,6 +40,7 @@ public class ConnectButton extends AbstractToolbarButton {
   private final JPopupMenu popupMenu;
 
   private final JMenuItem addAccountItem;
+  private final JMenuItem removeAccountItem;
   private final JMenuItem createAccountItem;
   private final JMenuItem configureAccountItem;
   private final JMenuItem disconnectItem;
@@ -44,6 +50,8 @@ public class ConnectButton extends AbstractToolbarButton {
   private final AbstractSarosAction configureAccounts;
 
   @Inject private XMPPAccountStore accountStore;
+  @Inject private ConnectionHandler connectionHandler;
+  @Inject private ISarosSessionManager sarosSessionManager;
 
   public ConnectButton(@NotNull Project project) {
     super(
@@ -72,6 +80,7 @@ public class ConnectButton extends AbstractToolbarButton {
     popupMenu = new JBPopupMenu();
 
     addAccountItem = createAddAccountMenuItem();
+    removeAccountItem = createRemoveAccountMenuItem();
     createAccountItem = createCreateAccountMenuItem();
     configureAccountItem = createConfigureAccountMenuItem();
     disconnectItem = createDisconnectMenuItem();
@@ -118,6 +127,79 @@ public class ConnectButton extends AbstractToolbarButton {
     return addAccountItem;
   }
 
+  private JMenuItem createRemoveAccountMenuItem() {
+    JMenuItem removeItem = getPreconfiguredMenuItem("Remove account...");
+    removeItem.addActionListener(actionEvent -> removeAccount());
+    return removeItem;
+  }
+
+  private void removeAccount() {
+    List<XMPPAccount> accounts = accountStore.getAllAccounts();
+    if (accounts.isEmpty()) {
+      return;
+    }
+
+    JID localJid = connectionHandler.getLocalJID();
+    String connectedBareJid = localJid != null ? localJid.getBareJID().toString() : null;
+
+    RemoveAccountDialog dialog =
+        new RemoveAccountDialog(
+            project, accounts, accountStore.getDefaultAccount(), connectedBareJid);
+    if (!dialog.showAndGet()) {
+      return;
+    }
+
+    XMPPAccount selected = dialog.getSelectedAccount();
+    if (selected == null) {
+      return;
+    }
+
+    String selectedBareJid = selected.getUsername() + USER_ID_SEPARATOR + selected.getDomain();
+    boolean isConnected =
+        connectedBareJid != null && connectedBareJid.equalsIgnoreCase(selectedBareJid);
+
+    if (isConnected && sarosSessionManager.getSession() != null) {
+      SafeDialogUtils.showError(
+          project,
+          "Cannot remove account '"
+              + selectedBareJid
+              + "' while it is connected in an active session. Leave the session first.",
+          "Remove XMPP Account");
+      return;
+    }
+
+    try {
+      boolean confirmed =
+          SafeDialogUtils.showYesNoDialog(
+              project,
+              "Remove XMPP account '"
+                  + selectedBareJid
+                  + "'?"
+                  + (isConnected ? "\n\nThis will disconnect the active connection first." : ""),
+              "Remove XMPP Account");
+      if (!confirmed) {
+        return;
+      }
+    } catch (IllegalAWTContextException e) {
+      log.error("Failed to show account removal confirmation dialog.", e);
+      return;
+    }
+
+    if (isConnected) {
+      ThreadUtils.runSafeAsync(
+          "Disconnecting before removing account " + selectedBareJid,
+          log,
+          () -> {
+            connectionHandler.disconnect();
+            accountStore.deleteAccount(selected);
+            javax.swing.SwingUtilities.invokeLater(this::addMenuItems);
+          });
+    } else {
+      accountStore.deleteAccount(selected);
+      addMenuItems();
+    }
+  }
+
   private JMenuItem createCreateAccountMenuItem() {
     JMenuItem createAccountItem = getPreconfiguredMenuItem(Messages.ConnectButton_create_account);
 
@@ -161,6 +243,8 @@ public class ConnectButton extends AbstractToolbarButton {
 
     popupMenu.addSeparator();
     popupMenu.add(addAccountItem);
+    removeAccountItem.setEnabled(!accountStore.isEmpty());
+    popupMenu.add(removeAccountItem);
     popupMenu.add(createAccountItem);
 
     if (ENABLE_CONFIGURE_ACCOUNTS) {

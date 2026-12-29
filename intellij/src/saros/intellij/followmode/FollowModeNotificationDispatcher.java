@@ -5,7 +5,6 @@ import org.apache.log4j.Logger;
 import saros.editor.FollowModeManager;
 import saros.editor.IFollowModeListener;
 import saros.intellij.ui.Messages;
-import saros.intellij.ui.util.NotificationPanel;
 import saros.session.User;
 
 /** Displays user notifications about follow mode status changes. */
@@ -47,22 +46,20 @@ public class FollowModeNotificationDispatcher implements IFollowModeListener {
         log.warn("Encountered unknown reason for follow mode end. reason: " + reason);
     }
 
-    NotificationPanel.showInformation(
+    log.info(
         MessageFormat.format(
             Messages.FollowModeNotificationDispatcher_stopped_following_message,
             followedUser,
-            shownReason),
-        Messages.FollowModeNotificationDispatcher_stopped_following_title);
+            shownReason));
 
     followedUser = null;
   }
 
   @Override
   public void startedFollowing(User target) {
-    NotificationPanel.showInformation(
+    log.info(
         MessageFormat.format(
-            Messages.FollowModeNotificationDispatcher_started_following_message, target),
-        Messages.FollowModeNotificationDispatcher_started_following_title);
+            Messages.FollowModeNotificationDispatcher_started_following_message, target));
 
     followedUser = target;
   }

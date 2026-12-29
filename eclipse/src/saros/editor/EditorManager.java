@@ -8,7 +8,6 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import org.apache.commons.lang3.StringEscapeUtils;
 import org.apache.log4j.Logger;
-import org.eclipse.core.internal.utils.FileUtil;
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IResource;
 import org.eclipse.core.runtime.CoreException;
@@ -17,6 +16,7 @@ import org.eclipse.jface.preference.IPreferenceStore;
 import org.eclipse.jface.text.BadLocationException;
 import org.eclipse.jface.text.IDocument;
 import org.eclipse.jface.text.ITextViewer;
+import org.eclipse.jface.text.TextUtilities;
 import org.eclipse.jface.text.source.Annotation;
 import org.eclipse.jface.text.source.IAnnotationModel;
 import org.eclipse.jface.text.source.ISourceViewer;
@@ -198,8 +198,12 @@ public class EditorManager implements IEditorManager {
 
           TextSelection textSelection = activity.getSelection();
 
-          for (IEditorPart editorPart : editorPool.getEditors(file)) {
-            locationAnnotationManager.setSelection(editorPart, textSelection, user);
+          for (IEditorPart editorPart : editorPool.getAllEditors()) {
+            if (file != null && editorPool.getEditors(file).contains(editorPart)) {
+              locationAnnotationManager.setSelection(editorPart, textSelection, user);
+            } else {
+              locationAnnotationManager.clearSelectionForUser(user, editorPart);
+            }
           }
 
           /*
@@ -466,9 +470,31 @@ public class EditorManager implements IEditorManager {
 
     IFile file = ResourceConverter.getDelegate(wrappedFile);
 
-    String lineSeparator = FileUtil.getLineSeparator(file);
+    String lineSeparator = getLineSeparator(file);
 
     return LineSeparatorNormalizationUtil.normalize(content, lineSeparator);
+  }
+
+  private static String getLineSeparator(IDocument document, IFile file) {
+    if (document != null) {
+      String docDelimiter = TextUtilities.getDefaultLineDelimiter(document);
+      if (docDelimiter != null && !docDelimiter.isEmpty()) {
+        return docDelimiter;
+      }
+    }
+    return getLineSeparator(file);
+  }
+
+  private static String getLineSeparator(IFile file) {
+    try {
+      String lineSeparator = file.getLineSeparator(true);
+      if (lineSeparator != null) {
+        return lineSeparator;
+      }
+    } catch (CoreException e) {
+      log.warn("Could not determine line separator for file " + file + ", using system default", e);
+    }
+    return System.lineSeparator();
   }
 
   @Override
@@ -624,7 +650,7 @@ public class EditorManager implements IEditorManager {
 
     TextPosition startPosition = EditorAPI.calculatePosition(document, offset);
 
-    String lineSeparator = FileUtil.getLineSeparator(file);
+    String lineSeparator = getLineSeparator(document, file);
 
     String normalizedText = LineSeparatorNormalizationUtil.normalize(text, lineSeparator);
     String normalizedReplacedText =
@@ -681,6 +707,9 @@ public class EditorManager implements IEditorManager {
         // (3) ViewportActivity.
         for (IEditorPart editor : editorPool.getAllEditors()) {
           locationAnnotationManager.clearViewportForUser(sender, editor);
+          if (file == null || !editorPool.getEditors(file).contains(editor)) {
+            locationAnnotationManager.clearSelectionForUser(sender, editor);
+          }
         }
         break;
       case CLOSED:
@@ -735,7 +764,7 @@ public class EditorManager implements IEditorManager {
       String replacedText = textEdit.getReplacedText();
       String text = textEdit.getNewText();
 
-      String lineSeparator = FileUtil.getLineSeparator(file);
+      String lineSeparator = getLineSeparator(doc, file);
 
       String denormalizedReplacedText =
           LineSeparatorNormalizationUtil.revertNormalization(replacedText, lineSeparator);

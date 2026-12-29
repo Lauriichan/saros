@@ -1,22 +1,37 @@
 plugins {
-    id("saros.gradle.intellij.plugin")
+    id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
-val versionQualifier: String? = ext.get("versionQualifier") as String?
+val versionQualifier: String = (ext.get("versionQualifier") as String?) ?: ""
 val intellijHome: String? = ext.get("intellijHome") as String?
 val intellijSandboxDir: String? = ext.get("intellijSandboxDir") as String?
 
+repositories {
+    mavenCentral()
+    intellijPlatform {
+        defaultRepositories()
+    }
+}
+
 configurations {
     val testConfig by getting {}
-    val testCompile by getting {
+    val testImplementation by getting {
         extendsFrom(testConfig)
     }
 }
 
 dependencies {
-    compile(project(path = ":saros.core", configuration = "plain"))
+    implementation(project(path = ":saros.core", configuration = "plain"))
+    testImplementation(project(path = ":saros.core", configuration = "testing"))
 
-    testCompile(project(path = ":saros.core", configuration = "testing"))
+    intellijPlatform {
+        if (!intellijHome.isNullOrBlank() && file(intellijHome).isDirectory) {
+            local(intellijHome)
+        } else {
+            intellijIdea("2026.3")
+        }
+        pluginVerifier()
+    }
 }
 
 sourceSets {
@@ -31,30 +46,42 @@ sourceSets {
     }
 }
 
-sarosIntellij {
-    sandboxBaseDir = if (intellijSandboxDir.isNullOrBlank()) null else file(intellijSandboxDir!!)
-    localIntellijHome = if (intellijHome.isNullOrBlank()) null else file(intellijHome!!)
-    intellijVersion = "IC-2020.1.3"
+intellijPlatform {
+    projectName = "saros-intellij"
+    buildSearchableOptions = false
+    if (!intellijSandboxDir.isNullOrBlank()) {
+        sandboxContainer = file(intellijSandboxDir)
+    }
+    pluginConfiguration {
+        id = "saros"
+        name = "Saros"
+        version = "0.3.0$versionQualifier"
+        ideaVersion {
+            sinceBuild = "263"
+            untilBuild = "263.*"
+        }
+    }
 }
 
 tasks {
     jar {
         manifest {
-            attributes(mutableMapOf(
+            attributes(
+                mapOf(
                     "Created-By" to "IntelliJ IDEA",
                     "Manifest-Version" to "1.0"
-            ))
+                )
+            )
         }
-        version = ""
-
-        from(sourceSets["main"].output)
+        archiveVersion.set("")
 
         from(rootProject.file("saros_log4j2.xml"))
         from(rootProject.file("log4j2.xml"))
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     }
 
-    intellij {
-        pluginName = "saros-intellij"
+    test {
+        jvmArgs("--add-opens=java.base/java.util.stream=ALL-UNNAMED")
     }
 
     runIde {
@@ -62,11 +89,5 @@ tasks {
         minHeapSize = "128m"
         maxHeapSize = "2048m"
         jvmArgs("-Dsaros.debug=true")
-    }
-
-    intellij {
-        patchPluginXml {
-            setVersion("0.3.0$versionQualifier")
-        }
     }
 }

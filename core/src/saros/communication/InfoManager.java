@@ -120,7 +120,10 @@ public class InfoManager {
     }
 
     log.debug("received: " + info.getData());
-    remoteInfo.put(contact.get(), new ClientInfo(info.getData()));
+    ClientInfo previous = remoteInfo.put(contact.get(), new ClientInfo(info.getData()));
+    if (previous == null && !localInfo.isEmpty()) {
+      sendInfo(contact.get());
+    }
   }
 
   /**
@@ -128,7 +131,7 @@ public class InfoManager {
    *
    * @param contact
    */
-  private void sendInfo(XMPPContact contact) {
+  public void sendInfo(XMPPContact contact) {
     String sarosJid = contact.getSarosJid().map(JID::toString).orElse(null);
     if (sarosJid == null) return;
 

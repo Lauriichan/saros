@@ -160,16 +160,26 @@ public class LocalEditorManipulator {
     int localStartLine = localViewport.getStartLine();
     int localEndLine = localViewport.getStartLine() + localViewport.getNumberOfLines();
 
+    int lineCount = editor.getDocument().getLineCount();
+    if (lineCount <= 0) {
+      return;
+    }
+
+    int targetLine = calculateTargetLine(range, selection, lineCount - 1);
+
     int remoteStartLine;
     int remoteEndLine;
 
-    if (range != null) {
-      remoteStartLine = range.getStartLine();
-      remoteEndLine = range.getStartLine() + range.getNumberOfLines();
-
-    } else {
+    if (selection != null
+        && selection.getStartPosition().isValid()
+        && selection.getEndPosition().isValid()) {
       remoteStartLine = selection.getStartPosition().getLineNumber();
       remoteEndLine = selection.getEndPosition().getLineNumber();
+    } else if (range != null) {
+      remoteStartLine = range.getStartLine();
+      remoteEndLine = range.getStartLine() + range.getNumberOfLines();
+    } else {
+      return;
     }
 
     if (localStartLine <= remoteStartLine && localEndLine >= remoteEndLine) {
@@ -189,25 +199,31 @@ public class LocalEditorManipulator {
       return;
     }
 
-    int remoteViewPortCenter = findCenter(remoteStartLine, remoteEndLine);
-
-    EditorAPI.scrollToViewPortCenter(editor, remoteViewPortCenter);
+    EditorAPI.scrollToViewPortCenter(editor, targetLine);
   }
 
   /**
-   * Returns the center file of the given line range.
+   * Computes the target 0-based line to center in the editor when following a remote user.
    *
-   * <p>From experimentation, it looks like Intellij sets the center position of an editor at 1/3 of
-   * the visible line range. This is taken into account for the calculations.
-   *
-   * @param startLine the first line of the section
-   * @param endLine the last line of the section
-   * @return the center line of the section
+   * <p>Prefers the followed user's active caret/selection position when available, falling back to
+   * the midpoint of {@code range}. The result is clamped to {@code [0, maxLine]}.
    */
-  private int findCenter(int startLine, int endLine) {
-    int offset = (endLine - startLine) / 3;
-
-    return startLine + offset;
+  static int calculateTargetLine(
+      @Nullable LineRange range, @Nullable TextSelection selection, int maxLine) {
+    int rawLine;
+    if (selection != null
+        && selection.getStartPosition().isValid()
+        && selection.getEndPosition().isValid()) {
+      rawLine =
+          selection.isBackwardsSelection()
+              ? selection.getStartPosition().getLineNumber()
+              : selection.getEndPosition().getLineNumber();
+    } else if (range != null) {
+      rawLine = range.getStartLine() + (Math.max(0, range.getNumberOfLines()) / 2);
+    } else {
+      rawLine = 0;
+    }
+    return Math.max(0, Math.min(rawLine, Math.max(0, maxLine)));
   }
 
   /**

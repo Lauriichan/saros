@@ -38,6 +38,7 @@ import saros.filesystem.IReferencePoint;
 import saros.filesystem.ResourceConverter;
 import saros.negotiation.ResourceNegotiationData;
 import saros.negotiation.additional_resource_data.AbstractPossibleRepresentationProvider;
+import saros.negotiation.additional_resource_data.ProjectType;
 import saros.net.IConnectionManager;
 import saros.net.xmpp.JID;
 import saros.preferences.Preferences;
@@ -70,6 +71,8 @@ public class LocalRepresentationSelectionPage extends WizardPage {
 
   private final Map<String, List<Pair<String, String>>>
       referencePointIdPossibleRepresentationMapping;
+
+  private final Map<String, ProjectType> referencePointIdProjectTypeMapping;
 
   private final Map<String, ReferencePointOptionComposite> referencePointOptionComposites;
 
@@ -112,6 +115,7 @@ public class LocalRepresentationSelectionPage extends WizardPage {
 
     this.remoteReferencePointIdToNameMapping = new HashMap<>();
     this.referencePointIdPossibleRepresentationMapping = new HashMap<>();
+    this.referencePointIdProjectTypeMapping = new HashMap<>();
     this.referencePointOptionComposites = new HashMap<>();
     this.currentErrors = new HashMap<>();
     this.unsupportedCharsets = new HashSet<>();
@@ -124,6 +128,8 @@ public class LocalRepresentationSelectionPage extends WizardPage {
       List<Pair<String, String>> possibleRepresentations =
           AbstractPossibleRepresentationProvider.getPossibleRepresentations(data);
       referencePointIdPossibleRepresentationMapping.put(referencePointId, possibleRepresentations);
+
+      referencePointIdProjectTypeMapping.put(referencePointId, ProjectType.resolve(data));
 
       unsupportedCharsets.addAll(getUnsupportedCharsets(data.getFileList().getEncodings()));
     }
@@ -179,6 +185,15 @@ public class LocalRepresentationSelectionPage extends WizardPage {
 
       ReferencePointOptionComposite tabComposite =
           new ReferencePointOptionComposite(tabFolder, referencePointID);
+
+      ProjectType projectType = referencePointIdProjectTypeMapping.get(referencePointID);
+      if (projectType != null && projectType != ProjectType.GENERIC) {
+        tabComposite.setNewProjectOptionLabel(
+            Messages.ReferencePointOptionComposite_create_new_project
+                + " ("
+                + projectType.getDisplayName()
+                + ")");
+      }
 
       tabItem.setControl(tabComposite);
 
@@ -529,7 +544,8 @@ public class LocalRepresentationSelectionPage extends WizardPage {
   private void setReferencePointName(
       ReferencePointOptionComposite referencePointOptionComposite, String referencePointName) {
 
-    referencePointOptionComposite.setNewDirectoryOptionSelected(referencePointName, null);
+    referencePointOptionComposite.setNewDirectoryName(referencePointName);
+    referencePointOptionComposite.setNewProjectOptionSelected(referencePointName);
   }
 
   /**

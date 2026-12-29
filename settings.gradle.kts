@@ -1,7 +1,3 @@
-plugins {
-    id("com.gradle.enterprise") version "3.3.3"
-}
-
 /*
  * TODO: Remove superfluous prefix. The previous setup required the prefix
  *       because the osgi bundle names had to match the project names.

@@ -1,7 +1,7 @@
 package saros.core.ui.eventhandler;
 
+import org.apache.log4j.Logger;
 import saros.intellij.ui.Messages;
-import saros.intellij.ui.util.NotificationPanel;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
 import saros.session.ISessionLifecycleListener;
@@ -16,6 +16,8 @@ import saros.util.CoreUtils;
  */
 public class UserStatusChangeHandler {
 
+  private static final Logger log = Logger.getLogger(UserStatusChangeHandler.class);
+
   private final ISessionListener sessionListener =
       new ISessionListener() {
 
@@ -23,39 +25,33 @@ public class UserStatusChangeHandler {
         public void permissionChanged(User user) {
 
           if (user.isLocal()) {
-            NotificationPanel.showInformation(
+            log.info(
                 CoreUtils.format(
                     Messages.UserStatusChangeHandler_you_have_now_access_message,
                     user,
                     user.hasWriteAccess()
                         ? Messages.UserStatusChangeHandler_write
-                        : Messages.UserStatusChangeHandler_read_only),
-                Messages.UserStatusChangeHandler_permission_changed_title);
+                        : Messages.UserStatusChangeHandler_read_only));
           } else {
-            NotificationPanel.showInformation(
+            log.info(
                 CoreUtils.format(
                     Messages.UserStatusChangeHandler_he_has_now_access_message,
                     user,
                     user.hasWriteAccess()
                         ? Messages.UserStatusChangeHandler_write
-                        : Messages.UserStatusChangeHandler_read_only),
-                Messages.UserStatusChangeHandler_permission_changed_title);
+                        : Messages.UserStatusChangeHandler_read_only));
           }
         }
 
         @Override
         public void userJoined(User user) {
 
-          NotificationPanel.showInformation(
-              CoreUtils.format(Messages.UserStatusChangeHandler_user_joined_message, user),
-              Messages.UserStatusChangeHandler_user_joined_title);
+          log.info(CoreUtils.format(Messages.UserStatusChangeHandler_user_joined_message, user));
         }
 
         @Override
         public void userLeft(User user) {
-          NotificationPanel.showInformation(
-              CoreUtils.format(Messages.UserStatusChangeHandler_user_left_message, user),
-              Messages.UserStatusChangeHandler_user_left_title);
+          log.info(CoreUtils.format(Messages.UserStatusChangeHandler_user_left_message, user));
         }
       };
   private final ISessionLifecycleListener sessionLifecycleListener =

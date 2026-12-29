@@ -24,9 +24,12 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import saros.core.ui.util.CollaborationUtils;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.ShareSelectionFilter;
+import saros.filesystem.ShareSelectionRegistry;
 import saros.intellij.context.SharedIDEContext;
 import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.ui.Messages;
+import saros.intellij.ui.dialogs.ShareResourcesDialog;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.util.NotificationPanel;
 import saros.net.xmpp.JID;
@@ -244,6 +247,16 @@ class StartSessionContactPopMenu extends JPopupMenu {
             Messages.StartSessionContactPopMenu_module_not_found_title);
 
         return;
+      }
+
+      if (referencePoint instanceof IntellijReferencePoint) {
+        ShareSelectionFilter filter =
+            ShareResourcesDialog.showAndBuildFilter(
+                project, (IntellijReferencePoint) referencePoint);
+        if (filter == null) {
+          return;
+        }
+        ShareSelectionRegistry.setFilter(referencePoint, filter);
       }
 
       Set<IReferencePoint> projects = Collections.singleton(referencePoint);

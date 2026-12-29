@@ -6,6 +6,7 @@ import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import java.awt.Color;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.log4j.Logger;
@@ -148,13 +149,12 @@ class ContributionAnnotation extends AbstractEditorAnnotation {
   private static TextAttributes getContributionTextAttributes(
       @NotNull Editor editor, @NotNull User user) {
 
-    // Retrieve color keys based on the color ID selected by this user. This will automatically
-    // fall back to default colors, if no colors for the given ID are available.
     ColorKeys colorKeys = ColorManager.getColorKeys(user.getColorID());
-
     TextAttributesKey highlightColorKey = colorKeys.getContributionColorKey();
+    TextAttributes baseAttributes = editor.getColorsScheme().getAttributes(highlightColorKey);
 
-    // Resolve the correct text attributes based on the currently configured IDE scheme.
-    return editor.getColorsScheme().getAttributes(highlightColorKey);
+    Color customColor = ColorManager.getCustomUserColor(user);
+    return ColorManager.createSoftHighlightAttributes(
+        editor, baseAttributes, customColor, ColorManager.CONTRIBUTION_BLEND_RATIO);
   }
 }

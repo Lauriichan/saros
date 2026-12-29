@@ -175,6 +175,10 @@ public class Messages extends NLS {
   public static String LocalRepresentationSelectionPage_warning_unsupported_encoding_found;
   public static String LocalRepresentationSelectionPage_new_project_button;
 
+  public static String ReferencePointOptionComposite_create_new_project;
+  public static String ReferencePointOptionComposite_project_name;
+  public static String ReferencePointOptionComposite_tooltip_new_project;
+  public static String ReferencePointOptionComposite_tooltip_new_project_name;
   public static String ReferencePointOptionComposite_create_new_directory;
   public static String ReferencePointOptionComposite_directory_name;
   public static String ReferencePointOptionComposite_directory_base_path;
@@ -192,6 +196,9 @@ public class Messages extends NLS {
   public static String ReferencePointOptionResult_error_existing_directory_does_not_exist;
   public static String ReferencePointOptionResult_error_existing_directory_invalid_path;
   public static String ReferencePointOptionResult_error_existing_directory_no_path;
+  public static String ReferencePointOptionResult_error_new_project_already_exists;
+  public static String ReferencePointOptionResult_error_new_project_invalid_name;
+  public static String ReferencePointOptionResult_error_new_project_no_name;
   public static String ReferencePointOptionResult_error_new_directory_already_exists;
   public static String ReferencePointOptionResult_error_new_directory_already_exists_as_file;
   public static String ReferencePointOptionResult_error_new_directory_base_does_not_exist;

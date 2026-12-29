@@ -2,9 +2,9 @@ package saros.intellij.ui.eventhandler;
 
 import java.text.MessageFormat;
 import java.util.List;
+import org.apache.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import saros.intellij.ui.Messages;
-import saros.intellij.ui.util.NotificationPanel;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
 import saros.session.ISessionLifecycleListener;
@@ -13,6 +13,8 @@ import saros.session.User;
 
 /** Notifies the local user when a session is started or the current session ended. */
 public class SessionStatusChangeHandler {
+
+  private static final Logger log = Logger.getLogger(SessionStatusChangeHandler.class);
 
   public SessionStatusChangeHandler(@NotNull ISarosSessionManager sarosSessionManager) {
 
@@ -66,8 +68,7 @@ public class SessionStatusChangeHandler {
               session.getHost());
     }
 
-    NotificationPanel.showInformation(
-        sessionStartMessage, Messages.SessionStatusChangeHandler_session_started_title);
+    log.info(sessionStartMessage);
   }
 
   /**
@@ -101,7 +102,6 @@ public class SessionStatusChangeHandler {
         MessageFormat.format(
             Messages.SessionStatusChangeHandler_session_ended_message, sessionEndExplanation);
 
-    NotificationPanel.showInformation(
-        message, Messages.SessionStatusChangeHandler_session_ended_title);
+    log.info(message);
   }
 }

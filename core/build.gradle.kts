@@ -1,4 +1,5 @@
 plugins {
+  `java-library`
   id("saros.gradle.eclipse.plugin")
 }
 
@@ -13,15 +14,17 @@ configurations {
     val testConfig by getting {}
     val releaseDep by getting {}
 
-    // Default configuration
-    val compile by getting {
+    // Expose bundled releaseDep libraries transitively to downstream projects (eclipse, intellij, server, lsp)
+    val api by getting {
         extendsFrom(releaseDep)
     }
-    val testCompile by getting {
+    val testImplementation by getting {
         extendsFrom(testConfig)
     }
     val plain by creating {
-        extendsFrom(compile)
+        isCanBeConsumed = true
+        isCanBeResolved = false
+        extendsFrom(api)
     }
 }
 
@@ -68,7 +71,7 @@ sourceSets {
 tasks {
 
     val testJar by registering(Jar::class) {
-        classifier = "tests"
+        archiveClassifier.set("tests")
         from(sourceSets["test"].output)
     }
 
@@ -79,7 +82,7 @@ tasks {
             from("META-INF/MANIFEST.MF")
         }
         from(sourceSets["main"].output)
-        classifier = "plain"
+        archiveClassifier.set("plain")
     }
 
     artifacts {

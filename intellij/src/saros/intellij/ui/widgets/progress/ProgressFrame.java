@@ -2,6 +2,7 @@ package saros.intellij.ui.widgets.progress;
 
 import com.intellij.openapi.wm.WindowManager;
 import java.awt.Container;
+import java.awt.Dimension;
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -38,7 +39,8 @@ public class ProgressFrame implements IProgressMonitor {
     SarosPluginContext.initComponent(this);
 
     frmMain = new JFrame(title);
-    frmMain.setSize(300, 160);
+    frmMain.setSize(460, 160);
+    frmMain.setMinimumSize(new Dimension(460, 160));
 
     projectUtils.runWithProject(
         project -> frmMain.setLocationRelativeTo(WindowManager.getInstance().getFrame(project)));
@@ -61,9 +63,9 @@ public class ProgressFrame implements IProgressMonitor {
 
     pane.add(progressBar);
 
-    infoLabel.setBounds(10, 15, 200, 15);
-    progressBar.setBounds(10, 50, 280, 20);
-    btnCancel.setBounds(100, 85, 100, 25);
+    infoLabel.setBounds(20, 18, 420, 22);
+    progressBar.setBounds(20, 52, 420, 22);
+    btnCancel.setBounds(180, 90, 100, 28);
 
     frmMain.setResizable(false);
     frmMain.setVisible(true);

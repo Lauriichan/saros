@@ -7,9 +7,11 @@ import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.fileEditor.TextEditor;
+import com.intellij.openapi.fileTypes.FileTypeManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ProjectFileIndex;
 import com.intellij.openapi.vfs.VirtualFile;
+import java.lang.reflect.Method;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import saros.intellij.runtime.EDTExecutor;
@@ -126,7 +128,7 @@ public class ProjectAPI {
   public static Editor getActiveEditor(@NotNull Project project) {
     FileEditorManager fileEditorManager = getFileEditorManager(project);
 
-    return EDTExecutor.invokeAndWait(fileEditorManager::getSelectedTextEditor);
+    return EDTExecutor.invokeAndWait(() -> fileEditorManager.getSelectedTextEditor());
   }
 
   /**
@@ -173,6 +175,72 @@ public class ProjectAPI {
   public static boolean isExcluded(@NotNull Project project, @NotNull VirtualFile virtualFile) {
     ProjectFileIndex projectFileIndex = ProjectFileIndex.getInstance(project);
     return FilesystemRunner.runReadAction(() -> projectFileIndex.isExcluded(virtualFile));
+  }
+
+  /**
+   * Returns whether the given virtual file is ignored by IntelliJ's project configuration, file
+   * type settings, or VCS (e.g. {@code .gitignore}).
+   *
+   * @param project the project to check for
+   * @param virtualFile the virtual file to check
+   * @return whether the given virtual file is ignored by IntelliJ
+   */
+  public static boolean isIgnoredByIde(@NotNull Project project, @NotNull VirtualFile virtualFile) {
+    return FilesystemRunner.runReadAction(
+        () -> {
+          if (project.isDisposed()) {
+            return false;
+          }
+
+          ProjectFileIndex projectFileIndex = ProjectFileIndex.getInstance(project);
+          if (projectFileIndex != null
+              && (projectFileIndex.isExcluded(virtualFile)
+                  || projectFileIndex.isUnderIgnored(virtualFile))) {
+            return true;
+          }
+
+          FileTypeManager fileTypeManager = FileTypeManager.getInstance();
+          if (fileTypeManager != null && fileTypeManager.isFileIgnored(virtualFile)) {
+            return true;
+          }
+
+          return isIgnoredByVcs(project, virtualFile);
+        });
+  }
+
+  private static volatile boolean vcsLookupInitialized = false;
+  private static volatile Method changeListGetInstanceMethod;
+  private static volatile Method changeListIsIgnoredFileMethod;
+
+  private static boolean isIgnoredByVcs(@NotNull Project project, @NotNull VirtualFile file) {
+    if (!vcsLookupInitialized) {
+      synchronized (ProjectAPI.class) {
+        if (!vcsLookupInitialized) {
+          try {
+            Class<?> clmClass = Class.forName("com.intellij.openapi.vcs.changes.ChangeListManager");
+            changeListGetInstanceMethod = clmClass.getMethod("getInstance", Project.class);
+            changeListIsIgnoredFileMethod = clmClass.getMethod("isIgnoredFile", VirtualFile.class);
+          } catch (ReflectiveOperationException ignored) {
+            // VCS module not available
+          } finally {
+            vcsLookupInitialized = true;
+          }
+        }
+      }
+    }
+
+    Method getInstance = changeListGetInstanceMethod;
+    Method isIgnoredFile = changeListIsIgnoredFileMethod;
+    if (getInstance == null || isIgnoredFile == null) {
+      return false;
+    }
+
+    try {
+      Object manager = getInstance.invoke(null, project);
+      return manager != null && Boolean.TRUE.equals(isIgnoredFile.invoke(manager, file));
+    } catch (ReflectiveOperationException | RuntimeException ignored) {
+      return false;
+    }
   }
 
   /**

@@ -186,4 +186,92 @@ public class VersionManagerTest {
 
     assertEquals(Compatibility.QUALIFIER_MISMATCH, result.getCompatibility());
   }
+
+  @Test
+  public void testCrossIdeCompatibleWhenCoreVersionMatches() {
+    XMPPContactsService aliceContactsService = SarosMocks.contactsServiceMockFor(bobJID);
+    bobContact = aliceContactsService.getContact(bobJID.getRAW()).get();
+
+    InfoManager infoManager =
+        new InfoManager(aliceReceiver, aliceTransmitter, aliceContactsService);
+    versionManagerLocal = new VersionManager("0.3.0", infoManager);
+
+    HashMap<String, String> info = new HashMap<>();
+    info.put(VersionManager.VERSION_KEY, "16.0.1");
+    info.put(VersionManager.CORE_VERSION_KEY, VersionManager.CORE_VERSION);
+    InfoExchangeExtension exchange = new InfoExchangeExtension(info);
+
+    IQ reply = InfoExchangeExtension.PROVIDER.createIQ(exchange);
+    reply.setType(IQ.Type.SET);
+    reply.setTo(aliceJID.getRAW());
+    aliceReceiver.processPacket(reply);
+
+    VersionCompatibilityResult result =
+        versionManagerLocal.determineVersionCompatibility(bobContact);
+
+    assertEquals(Compatibility.OK, result.getCompatibility());
+    assertEquals("0.3.0", result.getLocalVersion().toString());
+    assertEquals("16.0.1", result.getRemoteVersion().toString());
+  }
+
+  @Test
+  public void testCrossIdeIncompatibleWhenCoreVersionDiffers() {
+    XMPPContactsService aliceContactsService = SarosMocks.contactsServiceMockFor(bobJID);
+    bobContact = aliceContactsService.getContact(bobJID.getRAW()).get();
+
+    InfoManager infoManager =
+        new InfoManager(aliceReceiver, aliceTransmitter, aliceContactsService);
+    versionManagerLocal = new VersionManager("0.3.0", infoManager);
+
+    HashMap<String, String> info = new HashMap<>();
+    info.put(VersionManager.VERSION_KEY, "16.0.1");
+    info.put(VersionManager.CORE_VERSION_KEY, "0.3.0");
+    InfoExchangeExtension exchange = new InfoExchangeExtension(info);
+
+    IQ reply = InfoExchangeExtension.PROVIDER.createIQ(exchange);
+    reply.setType(IQ.Type.SET);
+    reply.setTo(aliceJID.getRAW());
+    aliceReceiver.processPacket(reply);
+
+    VersionCompatibilityResult result =
+        versionManagerLocal.determineVersionCompatibility(bobContact);
+
+    assertEquals(Compatibility.OLDER, result.getCompatibility());
+  }
+
+  @Test
+  public void testVersionExchangeOnDemandResolvesRemoteVersion() {
+    XMPPContactsService aliceContactsService = SarosMocks.contactsServiceMockFor(bobJID);
+    bobContact = aliceContactsService.getContact(bobJID.getRAW()).get();
+
+    InfoManager infoManager =
+        new InfoManager(aliceReceiver, aliceTransmitter, aliceContactsService);
+    versionManagerLocal = new VersionManager("0.3.0", infoManager);
+
+    Thread responder =
+        new Thread(
+            () -> {
+              try {
+                Thread.sleep(150L);
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+              }
+              HashMap<String, String> info = new HashMap<>();
+              info.put(VersionManager.VERSION_KEY, "16.0.1");
+              info.put(VersionManager.CORE_VERSION_KEY, VersionManager.CORE_VERSION);
+              InfoExchangeExtension exchange = new InfoExchangeExtension(info);
+              IQ reply = InfoExchangeExtension.PROVIDER.createIQ(exchange);
+              reply.setType(IQ.Type.SET);
+              reply.setTo(aliceJID.getRAW());
+              aliceReceiver.processPacket(reply);
+            });
+    responder.start();
+
+    VersionCompatibilityResult result =
+        versionManagerLocal.determineVersionCompatibility(bobContact);
+
+    assertEquals(Compatibility.OK, result.getCompatibility());
+    assertEquals("16.0.1", result.getRemoteVersion().toString());
+  }
 }

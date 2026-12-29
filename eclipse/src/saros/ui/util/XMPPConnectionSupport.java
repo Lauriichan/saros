@@ -1,6 +1,10 @@
 package saros.ui.util;
 
 import org.apache.log4j.Logger;
+import org.eclipse.core.runtime.IProgressMonitor;
+import org.eclipse.core.runtime.IStatus;
+import org.eclipse.core.runtime.Status;
+import org.eclipse.core.runtime.jobs.Job;
 import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.SWTException;
@@ -9,7 +13,6 @@ import saros.account.XMPPAccount;
 import saros.account.XMPPAccountStore;
 import saros.communication.connection.ConnectionHandler;
 import saros.session.ISarosSessionManager;
-import saros.util.ThreadUtils;
 
 /** Central access point for the UI to connect and disconnect to an XMPP server. */
 public class XMPPConnectionSupport {
@@ -64,7 +67,7 @@ public class XMPPConnectionSupport {
    * @param failSilently if <code>true</code> suppresses any further error handling
    */
   public void connect(boolean failSilently) {
-    connect(null, false);
+    connect(null, failSilently);
   }
 
   /**
@@ -95,7 +98,7 @@ public class XMPPConnectionSupport {
   public void connect(final XMPPAccount account, boolean setAsDefault, boolean failSilently) {
     if (Display.getCurrent() == null) throw new SWTException(SWT.ERROR_THREAD_INVALID_ACCESS);
 
-    if (isConnecting || isDisconnecting && failSilently) return;
+    if ((isConnecting || isDisconnecting) && failSilently) return;
 
     if (isConnecting || isDisconnecting) {
       MessageDialog.openWarning(
@@ -172,17 +175,34 @@ public class XMPPConnectionSupport {
 
     final boolean disconnectFirst = mustDisconnect;
 
-    ThreadUtils.runSafeAsync(
-        "connect-xmpp",
-        log,
-        () -> {
-          if (disconnectFirst) connectionHandler.disconnect();
-          try {
-            connectionHandler.connect(accountToConnect, failSilently);
-          } finally {
-            isConnecting = false;
+    Job connectJob =
+        new Job("Connecting to XMPP server") {
+          @Override
+          protected IStatus run(IProgressMonitor monitor) {
+            monitor.beginTask(
+                "Connecting as "
+                    + accountToConnect.getUsername()
+                    + "@"
+                    + accountToConnect.getDomain()
+                    + "...",
+                IProgressMonitor.UNKNOWN);
+            try {
+              if (disconnectFirst) {
+                connectionHandler.disconnect();
+              }
+              connectionHandler.connect(accountToConnect, failSilently);
+            } catch (RuntimeException e) {
+              log.error("error while connecting to XMPP server", e);
+            } finally {
+              isConnecting = false;
+              monitor.done();
+            }
+            return Status.OK_STATUS;
           }
-        });
+        };
+    connectJob.setPriority(Job.SHORT);
+    connectJob.setUser(false);
+    connectJob.schedule();
   }
 
   /** Disconnects the currently connected account. */
@@ -193,15 +213,24 @@ public class XMPPConnectionSupport {
 
     isDisconnecting = true;
 
-    ThreadUtils.runSafeAsync(
-        "disconnect-xmpp",
-        log,
-        () -> {
-          try {
-            connectionHandler.disconnect();
-          } finally {
-            isDisconnecting = false;
+    Job disconnectJob =
+        new Job("Disconnecting from XMPP server") {
+          @Override
+          protected IStatus run(IProgressMonitor monitor) {
+            monitor.beginTask("Disconnecting...", IProgressMonitor.UNKNOWN);
+            try {
+              connectionHandler.disconnect();
+            } catch (RuntimeException e) {
+              log.error("error while disconnecting from XMPP server", e);
+            } finally {
+              isDisconnecting = false;
+              monitor.done();
+            }
+            return Status.OK_STATUS;
           }
-        });
+        };
+    disconnectJob.setPriority(Job.SHORT);
+    disconnectJob.setUser(false);
+    disconnectJob.schedule();
   }
 }

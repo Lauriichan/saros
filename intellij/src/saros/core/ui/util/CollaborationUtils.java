@@ -281,6 +281,10 @@ public class CollaborationUtils {
     long totalFileCount = 0;
 
     for (IResource resource : resources) {
+      if (resource.isIgnored() || !resource.exists()) {
+        continue;
+      }
+
       switch (resource.getType()) {
         case FILE:
           totalFileCount++;

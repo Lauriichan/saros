@@ -5,19 +5,26 @@ import org.eclipse.jface.preference.PreferencePage;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.events.SelectionAdapter;
 import org.eclipse.swt.events.SelectionEvent;
+import org.eclipse.swt.graphics.Color;
+import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Button;
+import org.eclipse.swt.widgets.ColorDialog;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Group;
 import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.Text;
 import org.eclipse.ui.IWorkbench;
 import org.eclipse.ui.IWorkbenchPreferencePage;
 import saros.SarosPluginContext;
 import saros.annotations.Component;
+import saros.communication.InfoManager;
+import saros.editor.annotations.SarosAnnotation;
 import saros.preferences.EclipsePreferenceConstants;
 import saros.preferences.PreferenceConstants;
+import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.ui.Messages;
 import saros.ui.widgets.ColorChooser;
@@ -37,7 +44,15 @@ public final class PersonalizationPreferencePage extends PreferencePage
 
   @Inject private IPreferenceStore preferenceStore;
 
+  @Inject private Preferences preferences;
+
+  @Inject private InfoManager infoManager;
+
   private ColorChooser colorChooser;
+
+  private Text customHexColorText;
+  private Label customColorPreview;
+  private Color customColorPreviewHandle;
 
   private int chosenFavoriteColorID = DEFAULT_COLOR_ID;
 
@@ -62,6 +77,25 @@ public final class PersonalizationPreferencePage extends PreferencePage
 
   @Override
   public final boolean performOk() {
+    String rawHex = customHexColorText != null ? customHexColorText.getText().trim() : "";
+    String normalizedHex = Preferences.normalizeHexColor(rawHex);
+    if (!rawHex.isEmpty() && normalizedHex.isEmpty()) {
+      setErrorMessage("Invalid hex color. Please use format #RRGGBB (e.g. #4A90E2).");
+      return false;
+    }
+    setErrorMessage(null);
+
+    if (preferences != null) {
+      preferences.setFavoriteColorHex(normalizedHex);
+    } else {
+      preferenceStore.setValue(PreferenceConstants.FAVORITE_SESSION_COLOR_HEX, normalizedHex);
+    }
+
+    if (infoManager != null) {
+      infoManager.setLocalInfo(
+          PreferenceConstants.USER_COLOR_HEX_KEY, normalizedHex.isEmpty() ? null : normalizedHex);
+    }
+
     if (chosenFavoriteColorID != DEFAULT_COLOR_ID) {
       preferenceStore.setValue(
           PreferenceConstants.FAVORITE_SESSION_COLOR_ID, chosenFavoriteColorID);
@@ -105,6 +139,11 @@ public final class PersonalizationPreferencePage extends PreferencePage
   protected final void performDefaults() {
 
     colorChooser.selectColor(DEFAULT_COLOR_ID);
+
+    if (customHexColorText != null) {
+      customHexColorText.setText("");
+      updateCustomColorPreview("");
+    }
 
     showBalloonNotifications.setSelection(
         preferenceStore.getDefaultBoolean(EclipsePreferenceConstants.ENABLE_BALLOON_NOTIFICATION));
@@ -300,6 +339,85 @@ public final class PersonalizationPreferencePage extends PreferencePage
         };
 
     colorChooser.addSelectionListener(colorSelectionListener);
+
+    Composite customColorRow = new Composite(group, SWT.NONE);
+    GridLayout rowLayout = new GridLayout(5, false);
+    rowLayout.marginWidth = 0;
+    customColorRow.setLayout(rowLayout);
+    customColorRow.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+    Label customLabel = new Label(customColorRow, SWT.NONE);
+    customLabel.setText("Custom color (hex):");
+
+    customColorPreview = new Label(customColorRow, SWT.BORDER);
+    GridData previewData = new GridData(24, 18);
+    customColorPreview.setLayoutData(previewData);
+
+    customHexColorText = new Text(customColorRow, SWT.SINGLE | SWT.BORDER);
+    GridData textData = new GridData(SWT.BEGINNING, SWT.CENTER, false, false);
+    textData.widthHint = 90;
+    customHexColorText.setLayoutData(textData);
+    String initialHex =
+        preferences != null
+            ? preferences.getFavoriteColorHex()
+            : Preferences.normalizeHexColor(
+                preferenceStore.getString(PreferenceConstants.FAVORITE_SESSION_COLOR_HEX));
+    customHexColorText.setText(initialHex);
+    customHexColorText.addModifyListener(e -> updateCustomColorPreview(customHexColorText.getText()));
+    updateCustomColorPreview(initialHex);
+
+    Button chooseButton = new Button(customColorRow, SWT.PUSH);
+    chooseButton.setText("Choose...");
+    chooseButton.addSelectionListener(
+        new SelectionAdapter() {
+          @Override
+          public void widgetSelected(SelectionEvent e) {
+            ColorDialog dialog = new ColorDialog(getShell());
+            RGB current = SarosAnnotation.parseHexRgb(customHexColorText.getText());
+            if (current != null) {
+              dialog.setRGB(current);
+            }
+            RGB selected = dialog.open();
+            if (selected != null) {
+              String hex =
+                  String.format("#%02X%02X%02X", selected.red, selected.green, selected.blue);
+              customHexColorText.setText(hex);
+            }
+          }
+        });
+
+    Button resetButton = new Button(customColorRow, SWT.PUSH);
+    resetButton.setText("Reset");
+    resetButton.addSelectionListener(
+        new SelectionAdapter() {
+          @Override
+          public void widgetSelected(SelectionEvent e) {
+            customHexColorText.setText("");
+          }
+        });
+
+    customColorPreview.addDisposeListener(e -> disposePreviewColor());
+  }
+
+  private void updateCustomColorPreview(String rawHex) {
+    if (customColorPreview == null || customColorPreview.isDisposed()) {
+      return;
+    }
+    disposePreviewColor();
+    RGB rgb = SarosAnnotation.parseHexRgb(rawHex);
+    if (rgb != null) {
+      customColorPreviewHandle = new Color(customColorPreview.getDisplay(), rgb);
+      customColorPreview.setBackground(customColorPreviewHandle);
+    } else {
+      customColorPreview.setBackground(null);
+    }
+  }
+
+  private void disposePreviewColor() {
+    if (customColorPreviewHandle != null && !customColorPreviewHandle.isDisposed()) {
+      customColorPreviewHandle.dispose();
+    }
+    customColorPreviewHandle = null;
   }
 
   private void updateSoundEventButtonStates() {

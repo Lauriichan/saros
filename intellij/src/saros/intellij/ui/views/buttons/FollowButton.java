@@ -74,7 +74,10 @@ public class FollowButton extends AbstractSessionToolbarButton {
 
     final JButton button = this;
     addActionListener(
-        ev -> popupMenu.show(button, 0, button.getBounds().y + button.getBounds().height));
+        ev -> {
+          createMenu();
+          popupMenu.show(button, 0, button.getBounds().y + button.getBounds().height);
+        });
 
     setInitialState();
   }
@@ -150,7 +153,14 @@ public class FollowButton extends AbstractSessionToolbarButton {
     leaveItem.setForeground(FOREGROUND_COLOR);
     leaveItem.setBackground(BACKGROUND_COLOR);
 
-    leaveItem.addActionListener(e -> followModeAction.execute(session, followModeManager, null));
+    leaveItem.addActionListener(
+        e -> {
+          FollowModeManager mgr = followModeManager;
+          if (mgr != null) {
+            mgr.follow(null);
+          }
+          createMenu();
+        });
     leaveItem.setEnabled(currentFollowModeManager.getFollowedUser() != null);
 
     popupMenu.add(leaveItem);
@@ -179,7 +189,7 @@ public class FollowButton extends AbstractSessionToolbarButton {
 
     if (currentlyFollowedUser != null) {
       String currentUserName = CoreUtils.determineUserDisplayName(currentlyFollowedUser);
-      if (currentUserName.equalsIgnoreCase(userNameShort)) {
+      if (currentUserName.equalsIgnoreCase(userName)) {
         menuItem.setEnabled(false);
       }
     }

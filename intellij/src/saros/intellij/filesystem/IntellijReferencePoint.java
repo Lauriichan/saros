@@ -256,7 +256,7 @@ public class IntellijReferencePoint implements IReferencePoint {
 
     if (PathUtils.isEmpty(relativePath)) return virtualFile;
 
-    return virtualFile.findFileByRelativePath(relativePath.toString());
+    return virtualFile.findFileByRelativePath(PathUtils.toPortableString(relativePath));
   }
 
   @Override

@@ -88,7 +88,7 @@ public class Socks5StreamService implements IStreamService, BytestreamListener {
    * connect timeout} !
    */
   private static final int TARGET_RESPONSE_TIMEOUT =
-      Integer.getInteger("saros.net.socks5.TARGET_RESPONSE_TIMEOUT", 30000);
+      Integer.getInteger("saros.net.socks5.TARGET_RESPONSE_TIMEOUT", 8000);
 
   /**
    * Timeout for the remote side on how long it should try to connect to all offered stream hosts.
@@ -97,7 +97,7 @@ public class Socks5StreamService implements IStreamService, BytestreamListener {
    * !
    */
   private static final int TOTAL_CONNECT_TIMEOUT =
-      Integer.getInteger("saros.net.socks5.TOTAL_CONNECT_TIMEOUT", 20000);
+      Integer.getInteger("saros.net.socks5.TOTAL_CONNECT_TIMEOUT", 5000);
 
   private HashMap<String, Exchanger<Socks5BytestreamSession>> runningRemoteConnects =
       new HashMap<String, Exchanger<Socks5BytestreamSession>>();
@@ -517,9 +517,19 @@ public class Socks5StreamService implements IStreamService, BytestreamListener {
               listener);
         }
 
+        // Relay-only mode: accept the XMPP server's mediated SOCKS5 session immediately without
+        // waiting for a reverse P2P direct connection.
         log.debug(
             prefix()
-                + "connection/session is mediated, performing additional connection optimization...");
+                + "connection/session is mediated via XMPP server SOCKS5 proxy, using it directly");
+        configureSocks5Socket(outSession);
+        return new BinaryChannelConnection(
+            localAddress,
+            new JID(peer),
+            connectionIdentifier,
+            new XMPPByteStreamAdapter(outSession),
+            StreamMode.SOCKS5_MEDIATED,
+            listener);
 
       } catch (IOException e) {
         exception = e;
@@ -570,6 +580,13 @@ public class Socks5StreamService implements IStreamService, BytestreamListener {
                 + " because of an internal error: "
                 + exception.getMessage(),
             e);
+      }
+
+      // Relay-only mode: do not wait for a reverse P2P direct connection if mediated SOCKS5 failed.
+      if (exception != null) {
+        if (exception instanceof IOException) throw (IOException) exception;
+        if (exception instanceof XMPPException) throw (XMPPException) exception;
+        throw new IOException("could not establish mediated SOCKS5 connection to " + peer, exception);
       }
 
       log.debug(prefix() + "waiting for " + peer + " to establish a connection...");

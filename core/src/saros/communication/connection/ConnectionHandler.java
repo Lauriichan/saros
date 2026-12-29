@@ -9,6 +9,7 @@ import org.jivesoftware.smack.ConnectionConfiguration;
 import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.StreamError;
 import org.jivesoftware.smack.packet.XMPPError;
+import org.jivesoftware.smackx.filetransfer.FileTransferNegotiator;
 import saros.SarosConstants;
 import saros.account.XMPPAccount;
 import saros.communication.connection.IConnectionStateListener.ErrorType;
@@ -269,8 +270,9 @@ public class ConnectionHandler {
 
     try {
 
-      if (preferences.forceIBBTransport())
-        connectionManager.setServices(IConnectionManager.IBB_SERVICE);
+      boolean forceIBB = preferences.forceIBBTransport();
+      FileTransferNegotiator.IBB_ONLY = forceIBB;
+      if (forceIBB) connectionManager.setServices(IConnectionManager.IBB_SERVICE);
       else connectionManager.setServices(/* use all */ -1);
 
       connectionService.connect(

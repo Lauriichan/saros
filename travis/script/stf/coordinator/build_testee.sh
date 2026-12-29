@@ -4,4 +4,4 @@
 
 cd /home/ci/saros_src
 
-./gradlew -PskipTestSuites=true -PuseBuildScan=true -DmaxParallelForks=4 --no-daemon --parallel sarosStf
+./gradlew -PskipTestSuites=true -DmaxParallelForks=4 --no-daemon --parallel sarosStf

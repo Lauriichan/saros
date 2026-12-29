@@ -44,6 +44,12 @@ public class PreferenceConstants {
   /** color ID that should be used in a session if it is not already occupied */
   public static final String FAVORITE_SESSION_COLOR_ID = "favorite.session.color.id";
 
+  /** Custom hex user color ({@code #RRGGBB}) preferred over the default 5-color palette. */
+  public static final String FAVORITE_SESSION_COLOR_HEX = "favorite.session.color.hex";
+
+  /** {@code InfoManager} key used to broadcast a user's custom hex color ({@code #RRGGBB}). */
+  public static final String USER_COLOR_HEX_KEY = "color_hex";
+
   public static final String SESSION_NICKNAME = "session.nickname";
 
   public static final String INSTANT_SESSION_START_PREFERRED = "instant_session_start_preferred";

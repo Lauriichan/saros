@@ -63,24 +63,19 @@ public class SessionAndContactsTreeView extends JTree implements Disposable {
               super.getTreeCellRendererComponent(
                   tree, value, selected, expanded, isLeaf, row, focused);
 
-          TreePath path = tree.getPathForRow(row);
-          if (path != null) {
-            DefaultMutableTreeNode node = (DefaultMutableTreeNode) path.getLastPathComponent();
+          if (value instanceof DefaultMutableTreeNode) {
+            DefaultMutableTreeNode node = (DefaultMutableTreeNode) value;
 
-            if (node != null) {
-              if (node instanceof SarosTreeRootNode) {
-                setIcon(null);
-              } else if (node instanceof SessionTreeRootNode) {
-                setIcon(IconManager.SESSIONS_ICON);
-              } else if (node instanceof ContactTreeRootNode) {
-                setIcon(IconManager.CONTACTS_ICON);
-              } else {
-                if (node.getUserObject() instanceof LeafInfo) {
-                  LeafInfo info = (LeafInfo) node.getUserObject();
-                  if (info.getIcon() != null) {
-                    setIcon(info.getIcon());
-                  }
-                }
+            if (node instanceof SarosTreeRootNode) {
+              setIcon(null);
+            } else if (node instanceof SessionTreeRootNode) {
+              setIcon(IconManager.SESSIONS_ICON);
+            } else if (node instanceof ContactTreeRootNode) {
+              setIcon(IconManager.CONTACTS_ICON);
+            } else if (node.getUserObject() instanceof LeafInfo) {
+              LeafInfo info = (LeafInfo) node.getUserObject();
+              if (info.getIcon() != null) {
+                setIcon(info.getIcon());
               }
             }
           }

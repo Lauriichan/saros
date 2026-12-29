@@ -246,10 +246,11 @@ class ReferencePointTab {
    */
   private void setUpFolderChooser() {
     newDirectoryBasePathTextField.addBrowseFolderListener(
-        Messages.ReferencePointTab_directory_base_path_file_chooser_title,
-        Messages.ReferencePointTab_directory_base_path_file_chooser_description,
         null,
-        FileChooserDescriptorFactory.createSingleFolderDescriptor());
+        FileChooserDescriptorFactory.createSingleFolderDescriptor()
+            .withTitle(Messages.ReferencePointTab_directory_base_path_file_chooser_title)
+            .withDescription(
+                Messages.ReferencePointTab_directory_base_path_file_chooser_description));
 
     newDirectoryBasePathTextField.setEditable(false);
     newDirectoryBasePathTextField
@@ -264,10 +265,11 @@ class ReferencePointTab {
                 });
 
     existingDirectoryPathTextField.addBrowseFolderListener(
-        Messages.ReferencePointTab_existing_directory_path_file_chooser_title,
-        Messages.ReferencePointTab_existing_directory_path_file_chooser_description,
         null,
-        FileChooserDescriptorFactory.createSingleFolderDescriptor());
+        FileChooserDescriptorFactory.createSingleFolderDescriptor()
+            .withTitle(Messages.ReferencePointTab_existing_directory_path_file_chooser_title)
+            .withDescription(
+                Messages.ReferencePointTab_existing_directory_path_file_chooser_description));
 
     existingDirectoryPathTextField.setEditable(false);
     existingDirectoryPathTextField

@@ -22,6 +22,7 @@ import org.eclipse.core.resources.IContainer;
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IFolder;
 import org.eclipse.core.resources.IProject;
+import org.eclipse.core.resources.IProjectDescription;
 import org.eclipse.core.resources.IResource;
 import org.eclipse.core.resources.IWorkspace;
 import org.eclipse.core.resources.IWorkspaceDescription;
@@ -51,6 +52,8 @@ import saros.editor.internal.EditorAPI;
 import saros.exception.IllegalInputException;
 import saros.filesystem.EclipseReferencePoint;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.ShareSelectionFilter;
+import saros.filesystem.ShareSelectionRegistry;
 import saros.filesystem.checksum.IChecksumCache;
 import saros.monitoring.ProgressMonitorAdapterFactory;
 import saros.negotiation.AbstractIncomingResourceNegotiation;
@@ -63,6 +66,7 @@ import saros.negotiation.NegotiationTools.CancelLocation;
 import saros.negotiation.NegotiationTools.CancelOption;
 import saros.negotiation.ResourceNegotiation;
 import saros.negotiation.ResourceNegotiationData;
+import saros.negotiation.additional_resource_data.ProjectType;
 import saros.net.IConnectionManager;
 import saros.net.xmpp.JID;
 import saros.preferences.Preferences;
@@ -76,6 +80,7 @@ import saros.ui.util.SWTUtils;
 import saros.ui.views.SarosView;
 import saros.ui.widgets.wizard.ReferencePointOptionResult;
 import saros.ui.wizards.dialogs.WizardDialogAccessable;
+import saros.ui.wizards.pages.IncomingResourcesSelectionPage;
 import saros.ui.wizards.pages.LocalRepresentationSelectionPage;
 import saros.util.ThreadUtils;
 
@@ -84,6 +89,7 @@ public class AddReferencePointsToSessionWizard extends Wizard {
   private static Logger log = Logger.getLogger(AddReferencePointsToSessionWizard.class);
 
   private LocalRepresentationSelectionPage localRepresentationSelectionPage;
+  private IncomingResourcesSelectionPage incomingResourcesSelectionPage;
   private WizardDialogAccessable wizardDialog;
   private AbstractIncomingResourceNegotiation negotiation;
   private JID peer;
@@ -181,6 +187,10 @@ public class AddReferencePointsToSessionWizard extends Wizard {
             lastReferencePointPathMapping);
 
     addPage(localRepresentationSelectionPage);
+
+    incomingResourcesSelectionPage =
+        new IncomingResourcesSelectionPage(negotiation.getResourceNegotiationData());
+    addPage(incomingResourcesSelectionPage);
   }
 
   @Override
@@ -244,7 +254,22 @@ public class AddReferencePointsToSessionWizard extends Wizard {
 
     storeCurrentReferencePointPathMapping(peer, referencePointContainers);
 
-    triggerResourceNegotiation(referencePointContainers, openEditors);
+    Map<String, ProjectType> newProjectTypes = new HashMap<>();
+    for (Entry<String, IContainer> entry : referencePointContainers.entrySet()) {
+      String refPointId = entry.getKey();
+      if (entry.getValue() instanceof IProject
+          && localRepresentationSelectionPage
+                  .getResult(refPointId)
+                  .getLocalRepresentationOption()
+              == saros.ui.widgets.wizard.ReferencePointOptionComposite.LocalRepresentationOption
+                  .NEW_PROJECT) {
+        ResourceNegotiationData data = negotiation.getResourceNegotiationData(refPointId);
+        newProjectTypes.put(
+            refPointId, data != null ? ProjectType.resolve(data) : ProjectType.GENERIC);
+      }
+    }
+
+    triggerResourceNegotiation(referencePointContainers, openEditors, newProjectTypes);
 
     return true;
   }
@@ -287,7 +312,9 @@ public class AddReferencePointsToSessionWizard extends Wizard {
   }
 
   private void triggerResourceNegotiation(
-      Map<String, IContainer> referencePointContainers, Collection<IEditorPart> editorsToClose) {
+      Map<String, IContainer> referencePointContainers,
+      Collection<IEditorPart> editorsToClose,
+      Map<String, ProjectType> newProjectTypes) {
 
     Job job =
         new Job("Synchronizing") {
@@ -322,9 +349,25 @@ public class AddReferencePointsToSessionWizard extends Wizard {
               }
 
               Map<String, IReferencePoint> convertedMapping = new HashMap<>();
+              Map<String, ShareSelectionFilter> incomingFilters =
+                  incomingResourcesSelectionPage != null
+                      ? incomingResourcesSelectionPage.getFilters()
+                      : Collections.emptyMap();
 
               for (Entry<String, IContainer> entry : referencePointContainers.entrySet()) {
-                convertedMapping.put(entry.getKey(), new EclipseReferencePoint(entry.getValue()));
+                String refPointId = entry.getKey();
+                IContainer container = entry.getValue();
+                EclipseReferencePoint refPoint = new EclipseReferencePoint(container);
+                convertedMapping.put(refPointId, refPoint);
+
+                ShareSelectionFilter filter = incomingFilters.get(refPointId);
+                if (filter != null) {
+                  ShareSelectionRegistry.setFilter(refPoint, filter);
+                  IPath location = container.getLocation();
+                  if (location != null) {
+                    ShareSelectionFilter.save(location.toFile().toPath(), filter);
+                  }
+                }
               }
 
               ResourceNegotiation.Status status =
@@ -341,6 +384,16 @@ public class AddReferencePointsToSessionWizard extends Wizard {
 
               if (status != ResourceNegotiation.Status.OK) {
                 return Status.CANCEL_STATUS;
+              }
+
+              for (Entry<String, IContainer> entry : referencePointContainers.entrySet()) {
+                String refPointId = entry.getKey();
+                IContainer container = entry.getValue();
+                ProjectType projectType = newProjectTypes.get(refPointId);
+                if (container instanceof IProject && projectType != null) {
+                  EclipseProjectImporter.configureProject(
+                      (IProject) container, projectType, monitor);
+                }
               }
 
               List<String> referencePointNames = new ArrayList<>();
@@ -526,26 +579,18 @@ public class AddReferencePointsToSessionWizard extends Wizard {
               false,
               monitor -> {
                 try {
+                  SubMonitor subMonitor =
+                      SubMonitor.convert(
+                          monitor,
+                          "Creating resources...",
+                          referencePointContainers.size() * 2 + 1);
+                  IWorkspace workspace = ResourcesPlugin.getWorkspace();
 
                   for (IContainer container : referencePointContainers.values()) {
                     if (!existingReferencePointContainers.containsValue(container)) {
-
-                      if (!container.exists()) {
-                        if (container instanceof IFolder) {
-                          ((IFolder) container).create(true, true, null);
-
-                        } else {
-                          throw new IllegalStateException(
-                              "Encountered reference point container of unexpected type "
-                                  + container.getType()
-                                  + " - "
-                                  + container);
-                        }
-
-                      } else {
-                        log.error(
-                            "encountered container to create that already existed: " + container);
-                      }
+                      createContainer(container, workspace, subMonitor.split(2));
+                    } else {
+                      subMonitor.worked(2);
                     }
 
                     IProject containerProject = container.getProject();
@@ -555,7 +600,8 @@ public class AddReferencePointsToSessionWizard extends Wizard {
                     }
                   }
 
-                  result.putAll(getModifiedResources(existingReferencePointContainers, monitor));
+                  result.putAll(
+                      getModifiedResources(existingReferencePointContainers, subMonitor.split(1)));
 
                 } catch (CoreException | RuntimeException e) {
                   throw new InvocationTargetException(e);
@@ -576,6 +622,57 @@ public class AddReferencePointsToSessionWizard extends Wizard {
     }
 
     return result;
+  }
+
+  /**
+   * Creates the given folder or Eclipse project container if it does not yet exist.
+   *
+   * <p>For an {@link IProject}, uses a {@link SubMonitor} so the parent wizard monitor is not
+   * prematurely completed. If a {@code .project} descriptor already exists in the workspace
+   * directory on disk, loads it so the project can be imported cleanly instead of failing.
+   */
+  static void createContainer(
+      IContainer container, IWorkspace workspace, IProgressMonitor monitor) throws CoreException {
+    if (container.exists()) {
+      log.error("encountered container to create that already existed: " + container);
+      return;
+    }
+
+    if (container instanceof IFolder) {
+      ((IFolder) container).create(true, true, monitor);
+      return;
+    }
+
+    if (container instanceof IProject) {
+      IProject project = (IProject) container;
+      SubMonitor subMonitor = SubMonitor.convert(monitor, "Creating project...", 2);
+
+      IPath dotProjectPath =
+          workspace
+              .getRoot()
+              .getLocation()
+              .append(project.getName())
+              .append(IProjectDescription.DESCRIPTION_FILE_NAME);
+
+      if (dotProjectPath.toFile().isFile()) {
+        IProjectDescription description = workspace.loadProjectDescription(dotProjectPath);
+        project.create(description, subMonitor.split(1));
+      } else {
+        IProjectDescription description = workspace.newProjectDescription(project.getName());
+        project.create(description, subMonitor.split(1));
+      }
+
+      if (!project.isOpen()) {
+        project.open(IResource.BACKGROUND_REFRESH, subMonitor.split(1));
+      }
+      return;
+    }
+
+    throw new IllegalStateException(
+        "Encountered reference point container of unexpected type "
+            + container.getType()
+            + " - "
+            + container);
   }
 
   /**

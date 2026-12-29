@@ -20,7 +20,10 @@ import saros.filesystem.IFolder;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
 import saros.filesystem.IWorkspace;
+import saros.filesystem.ShareSelectionFilter;
+import saros.filesystem.ShareSelectionRegistry;
 import saros.filesystem.checksum.IChecksumCache;
+import saros.util.PathUtils;
 import saros.monitoring.IProgressMonitor;
 import saros.monitoring.SubProgressMonitor;
 import saros.negotiation.NegotiationTools.CancelOption;
@@ -359,7 +362,10 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
 
       final ResourceNegotiationData data = getResourceNegotiationData(id);
 
-      final FileListDiff diff = FileListDiff.diff(localReferencePointFileList, data.getFileList());
+      final FileList remoteFileList =
+          filterRemoteFileList(data.getFileList(), ShareSelectionRegistry.getFilter(referencePoint));
+
+      final FileListDiff diff = FileListDiff.diff(localReferencePointFileList, remoteFileList);
 
       checkCancellation(CancelOption.NOTIFY_PEER);
 
@@ -369,6 +375,40 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
     monitor.done();
 
     return result;
+  }
+
+  /**
+   * Returns a filtered copy of {@code remoteFileList} containing only entries allowed by {@code
+   * filter}. Parent directories of included files are preserved automatically by {@link FileList}.
+   * If {@code filter} is {@code null} or empty, {@code remoteFileList} is returned as-is.
+   */
+  static FileList filterRemoteFileList(
+      final FileList remoteFileList, final ShareSelectionFilter filter) {
+    if (remoteFileList == null || filter == null || filter.isEmpty()) {
+      return remoteFileList;
+    }
+
+    final FileList filtered = FileListFactory.createEmptyFileList();
+    filtered.setReferencePointID(remoteFileList.getReferencePointID());
+    for (final String encoding : remoteFileList.getEncodings()) {
+      filtered.addEncoding(encoding);
+    }
+
+    for (final String path : remoteFileList.getPaths()) {
+      final boolean isDirectory = path.endsWith(FileList.DIR_SEPARATOR);
+      final String normalized =
+          isDirectory ? path.substring(0, path.length() - 1) : path;
+
+      if (normalized.isEmpty()) {
+        continue;
+      }
+
+      if (!filter.apply(PathUtils.fromPortableString(normalized), false)) {
+        filtered.addPath(normalized, remoteFileList.getMetaData(normalized), isDirectory);
+      }
+    }
+
+    return filtered;
   }
 
   /**

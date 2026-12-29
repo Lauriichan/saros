@@ -297,6 +297,19 @@ public class EclipseReferencePoint implements IReferencePoint {
   }
 
   @Override
+  public int hashCode() {
+    return Objects.hash(delegate);
+  }
+
+  @Override
+  public boolean equals(Object obj) {
+    if (this == obj) return true;
+    if (obj == null || getClass() != obj.getClass()) return false;
+    EclipseReferencePoint other = (EclipseReferencePoint) obj;
+    return Objects.equals(this.delegate, other.delegate);
+  }
+
+  @Override
   public String toString() {
     return "[" + getClass().getSimpleName() + " : " + delegate + "]";
   }

@@ -98,6 +98,20 @@ public class AnnotationManager implements Disposable {
   }
 
   /**
+   * Removes selection annotations for {@code user} from all files other than {@code activeFile}
+   * (or from all files when {@code activeFile} is {@code null}). Contribution annotations are left
+   * intact.
+   */
+  public void removeSelectionAnnotationsForOtherFiles(
+      @NotNull User user, @Nullable IFile activeFile) {
+    for (SelectionAnnotation annotation : selectionAnnotationStore.getAnnotations()) {
+      if (annotation.getUser().equals(user) && !annotation.getFile().equals(activeFile)) {
+        selectionAnnotationStore.removeAnnotation(annotation);
+      }
+    }
+  }
+
+  /**
    * Applies a contribution annotations to the given editor with the given parameters and stores it.
    *
    * <p>If no valid editor is given, the method assumes that the file the annotation belongs to is

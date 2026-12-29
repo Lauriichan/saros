@@ -14,8 +14,10 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import org.eclipse.core.resources.IContainer;
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.runtime.CoreException;
+import org.eclipse.core.runtime.IPath;
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.junit.After;
 import org.junit.Before;
@@ -24,6 +26,7 @@ import saros.activities.FileActivity;
 import saros.activities.FileActivity.Purpose;
 import saros.activities.FileActivity.Type;
 import saros.filesystem.EclipseFile;
+import saros.filesystem.EclipseReferencePoint;
 import saros.net.xmpp.JID;
 import saros.session.User;
 
@@ -65,17 +68,22 @@ public class FileActivityConsumerTest {
 
     // set up eclipse resource mock
     file = createMock(IFile.class);
-    eclipseFileWrapper = createNiceMock(EclipseFile.class);
 
     expect(file.getContents()).andStubReturn(new ByteArrayInputStream(FILE_CONTENT));
 
     expect(file.exists()).andStubReturn(Boolean.TRUE);
     expect(file.getType()).andStubReturn(org.eclipse.core.resources.IResource.FILE);
     expect(file.getAdapter(IFile.class)).andStubReturn(file);
+    expect(file.getCharset()).andStubReturn(charset.name());
 
-    // set up saros resource wrapper mocks
-    expect(eclipseFileWrapper.getDelegate()).andStubReturn(file);
-    replay(eclipseFileWrapper);
+    // set up saros resource wrapper using real EclipseFile backed by mocked IContainer/IFile
+    IContainer referencePointDelegate = createNiceMock(IContainer.class);
+    expect(referencePointDelegate.exists()).andStubReturn(Boolean.TRUE);
+    expect(referencePointDelegate.getFile(anyObject(IPath.class))).andStubReturn(file);
+    replay(referencePointDelegate);
+
+    EclipseReferencePoint referencePoint = new EclipseReferencePoint(referencePointDelegate);
+    eclipseFileWrapper = (EclipseFile) referencePoint.getFile("test.txt");
   }
 
   @After

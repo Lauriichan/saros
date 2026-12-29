@@ -1,24 +1,34 @@
 package saros.intellij;
 
+import com.intellij.ide.AppLifecycleListener;
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.actionSystem.KeyboardShortcut;
+import com.intellij.openapi.application.Application;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.keymap.Keymap;
 import com.intellij.openapi.keymap.KeymapManager;
 import java.awt.event.KeyEvent;
 import java.io.File;
 import java.io.InputStream;
+import java.util.List;
 import javax.swing.KeyStroke;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.core.config.ConfigurationSource;
 import org.apache.logging.log4j.core.config.Configurator;
 import org.apache.logging.log4j.core.lookup.MainMapLookup;
 import org.apache.logging.log4j.status.StatusLogger;
+import org.jetbrains.annotations.NotNull;
 
 /**
- * Component that is initialized when a application is loaded. It initializes the logging, shortcuts
+ * Application lifecycle listener and service that initializes Saros logging, shortcuts, properties,
  * and the {@link IntellijApplicationLifecycle} singleton.
+ *
+ * <p>Initialization is performed on IDE startup via {@link #appFrameCreated(List)} and lazily on
+ * first access via {@link #ensureInitialized()} so dynamic plugin installation without an IDE
+ * restart works reliably.
  */
-public class SarosComponent {
+public class SarosComponent implements AppLifecycleListener, Disposable {
 
   /**
    * This is the plugin ID that identifies the saros plugin in the IDEA ecosystem. It is set in
@@ -28,16 +38,107 @@ public class SarosComponent {
 
   private static final String LOG4J2_CONFIG_FILENAME = "saros_log4j2.xml";
 
-  public SarosComponent() {
-    setupLoggers();
+  private static final Object INIT_LOCK = new Object();
+  private static volatile boolean initialized = false;
 
-    Keymap keymap = KeymapManager.getInstance().getActiveKeymap();
-    keymap.addShortcut(
-        "ActivateSarosToolWindow",
-        new KeyboardShortcut(
-            KeyStroke.getKeyStroke(KeyEvent.VK_F11, java.awt.event.InputEvent.ALT_DOWN_MASK),
-            null));
+  /**
+   * Ensures that Saros has been initialized. Safe to call repeatedly from any thread or entry point
+   * (e.g. startup listener, tool window factory, actions).
+   */
+  public static void ensureInitialized() {
+    if (initialized) {
+      return;
+    }
 
+    synchronized (INIT_LOCK) {
+      if (initialized) {
+        return;
+      }
+
+      setupLoggers();
+      setupShortcuts();
+      loadProperties();
+
+      IntellijApplicationLifecycle.getInstance().start();
+      publishConfiguredColorHex();
+      initialized = true;
+    }
+  }
+
+  private static void publishConfiguredColorHex() {
+    try {
+      saros.context.ContainerContext context =
+          IntellijApplicationLifecycle.getInstance().getSarosContext();
+      saros.intellij.preferences.IntelliJPreferences prefs =
+          context.getComponent(saros.intellij.preferences.IntelliJPreferences.class);
+      saros.communication.InfoManager infoManager =
+          context.getComponent(saros.communication.InfoManager.class);
+      if (prefs != null && infoManager != null) {
+        String hex = prefs.getFavoriteColorHex();
+        if (hex != null && !hex.isEmpty()) {
+          infoManager.setLocalInfo(saros.preferences.PreferenceConstants.USER_COLOR_HEX_KEY, hex);
+        }
+      }
+    } catch (RuntimeException e) {
+      StatusLogger.getLogger().debug("could not publish configured Saros color hex", e);
+    }
+  }
+
+  /** Returns whether Saros has completed initialization. */
+  public static boolean isInitialized() {
+    return initialized;
+  }
+
+  @Override
+  public void appFrameCreated(@NotNull List<String> commandLineArgs) {
+    ensureInitialized();
+  }
+
+  @Override
+  public void dispose() {
+    synchronized (INIT_LOCK) {
+      if (!initialized) {
+        return;
+      }
+
+      try {
+        IntellijApplicationLifecycle.getInstance().stop();
+      } catch (RuntimeException e) {
+        StatusLogger.getLogger().error("stopping Saros application lifecycle failed", e);
+      } finally {
+        initialized = false;
+      }
+    }
+  }
+
+  private static void setupShortcuts() {
+    try {
+      Application application = ApplicationManager.getApplication();
+      if (application == null) {
+        return;
+      }
+
+      KeymapManager keymapManager = KeymapManager.getInstance();
+      if (keymapManager == null) {
+        return;
+      }
+
+      Keymap keymap = keymapManager.getActiveKeymap();
+      if (keymap == null) {
+        return;
+      }
+
+      keymap.addShortcut(
+          "ActivateSarosToolWindow",
+          new KeyboardShortcut(
+              KeyStroke.getKeyStroke(KeyEvent.VK_F11, java.awt.event.InputEvent.ALT_DOWN_MASK),
+              null));
+    } catch (RuntimeException e) {
+      StatusLogger.getLogger().error("initializing Saros keyboard shortcut failed", e);
+    }
+  }
+
+  private static void loadProperties() {
     try {
       InputStream sarosProperties =
           SarosComponent.class.getClassLoader().getResourceAsStream("saros.properties");
@@ -55,11 +156,9 @@ public class SarosComponent {
     } catch (Exception e) {
       StatusLogger.getLogger().error("could not load saros property file 'saros.properties'", e);
     }
-
-    IntellijApplicationLifecycle.getInstance().start();
   }
 
-  private void setupLoggers() {
+  private static void setupLoggers() {
     try {
       final String logDir = PathManager.getLogPath() + File.separator + "SarosLogs";
       final boolean isDebugMode = Boolean.getBoolean("saros.debug");

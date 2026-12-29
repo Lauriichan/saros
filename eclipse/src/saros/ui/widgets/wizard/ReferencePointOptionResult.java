@@ -2,6 +2,7 @@ package saros.ui.widgets.wizard;
 
 import static saros.ui.widgets.wizard.ReferencePointOptionComposite.LocalRepresentationOption.EXISTING_DIRECTORY;
 import static saros.ui.widgets.wizard.ReferencePointOptionComposite.LocalRepresentationOption.NEW_DIRECTORY;
+import static saros.ui.widgets.wizard.ReferencePointOptionComposite.LocalRepresentationOption.NEW_PROJECT;
 
 import java.text.MessageFormat;
 import java.util.Objects;
@@ -19,6 +20,7 @@ import saros.ui.widgets.wizard.ReferencePointOptionComposite.LocalRepresentation
 /** Data holder class for the result of a {@link ReferencePointOptionComposite}. */
 public class ReferencePointOptionResult {
   private final LocalRepresentationOption localRepresentationOption;
+  private final String newProjectName;
   private final String newDirectoryName;
   private final String newDirectoryBase;
   private final String existingDirectory;
@@ -30,12 +32,14 @@ public class ReferencePointOptionResult {
    * <code>null</code>
    *
    * @param localRepresentationOption the representation option that was chosen
+   * @param newProjectName the name of the new Eclipse project to create
    * @param newDirectoryName the name of the new directory to create
    * @param newDirectoryBase the bas path of the new directory to create
    * @param existingDirectory the existing directory to use
    */
   public ReferencePointOptionResult(
       LocalRepresentationOption localRepresentationOption,
+      String newProjectName,
       String newDirectoryName,
       String newDirectoryBase,
       String existingDirectory) {
@@ -44,6 +48,13 @@ public class ReferencePointOptionResult {
         localRepresentationOption, "The given representation option must not be null");
 
     switch (localRepresentationOption) {
+      case NEW_PROJECT:
+        Objects.requireNonNull(
+            newProjectName,
+            "The new project name must not be null if the option to create a new project is chosen");
+
+        break;
+
       case NEW_DIRECTORY:
         Objects.requireNonNull(
             newDirectoryName,
@@ -68,9 +79,23 @@ public class ReferencePointOptionResult {
     }
 
     this.localRepresentationOption = localRepresentationOption;
+    this.newProjectName = newProjectName;
     this.newDirectoryName = newDirectoryName;
     this.newDirectoryBase = newDirectoryBase;
     this.existingDirectory = existingDirectory;
+  }
+
+  /**
+   * Returns the name of the new Eclipse project to create as part of the resource negotiation to
+   * represent the reference point.
+   *
+   * <p>The return value is undefined if the selected local representation option is not {@link
+   * LocalRepresentationOption#NEW_PROJECT}.
+   *
+   * @return the name of the new Eclipse project to create
+   */
+  public String getNewProjectName() {
+    return newProjectName;
   }
 
   /**
@@ -138,7 +163,12 @@ public class ReferencePointOptionResult {
 
     LocalRepresentationOption localRepresentationOption = getLocalRepresentationOption();
 
-    if (localRepresentationOption == NEW_DIRECTORY) {
+    if (localRepresentationOption == NEW_PROJECT) {
+      String trimmedProjectName = getNewProjectName().trim();
+
+      return getNewProjectHandle(trimmedProjectName, referencePointName);
+
+    } else if (localRepresentationOption == NEW_DIRECTORY) {
       String newDirectoryName = getNewDirectoryName().trim();
       String newDirectoryBasePath = getNewDirectoryBase().trim();
 
@@ -156,6 +186,54 @@ public class ReferencePointOptionResult {
               + "': "
               + localRepresentationOption);
     }
+  }
+
+  /**
+   * Returns a handle for the new Eclipse project for the given name.
+   *
+   * @param projectName the name for the new project
+   * @param referencePointName the name of the reference point the result belongs to
+   * @return a handle for the new Eclipse project
+   * @throws IllegalInputException if the given project name is empty, invalid, or a project with
+   *     that name already exists
+   */
+  private IContainer getNewProjectHandle(String projectName, String referencePointName)
+      throws IllegalInputException {
+
+    if (projectName == null || projectName.isEmpty()) {
+      throw new IllegalInputException(
+          MessageFormat.format(
+              Messages.ReferencePointOptionResult_error_new_project_no_name, referencePointName));
+    }
+
+    IStatus status = ResourcesPlugin.getWorkspace().validateName(projectName, IResource.PROJECT);
+
+    if (!status.isOK()) {
+      throw new IllegalInputException(
+          MessageFormat.format(
+              Messages.ReferencePointOptionResult_error_new_project_invalid_name,
+              referencePointName,
+              status.getMessage()));
+    }
+
+    IProject project = ResourcesPlugin.getWorkspace().getRoot().getProject(projectName);
+
+    if (project.exists()) {
+      throw new IllegalInputException(
+          MessageFormat.format(
+              Messages.ReferencePointOptionResult_error_new_project_already_exists, projectName));
+    }
+
+    for (IProject existing : ResourcesPlugin.getWorkspace().getRoot().getProjects()) {
+      if (existing.getName().equalsIgnoreCase(projectName)) {
+        throw new IllegalInputException(
+            MessageFormat.format(
+                Messages.ReferencePointOptionResult_error_new_project_already_exists,
+                existing.getName()));
+      }
+    }
+
+    return project;
   }
 
   /**

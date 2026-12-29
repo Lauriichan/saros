@@ -1,20 +1,6 @@
 plugins {
     idea
-    id("com.github.johnrengelman.shadow") version "5.2.0" apply false
-}
-
-/*
- * Set <code>./gradlew -PuseBuildScan=true</code> to activate the build scan plugin
- * and service in order to visualize build/test failures.
- * The corresponding plugin is applied in the <code>settings.gradle.kts</code> file.
- */
-val useBuildScan: String? by project
-if (useBuildScan != null && useBuildScan.equals("true", true)) {
-    buildScan {
-        termsOfServiceUrl = "https://gradle.com/terms-of-service"
-        termsOfServiceAgree = "yes"
-        publishOnFailure()
-    }
+    id("com.gradleup.shadow") version "9.6.1" apply false
 }
 
 // Adjust Intellij module configuration for main project
@@ -37,7 +23,12 @@ subprojects {
      * Apply default plugins and IntelliJ module configuration
      * for all sub-projects
      */
-    
+
+    configure<JavaPluginExtension> {
+        sourceCompatibility = JavaVersion.VERSION_25
+        targetCompatibility = JavaVersion.VERSION_25
+    }
+
     idea {
         module {
             excludeDirs.addAll(mutableListOf(file("bin"), file("lib"), file("libs")))
@@ -57,7 +48,7 @@ subprojects {
     }
 
     configure<PmdExtension> {
-        toolVersion = "6.22.0"
+        toolVersion = "7.30.0"
         isConsoleOutput = true
         ruleSetFiles = files(rootProject.file("ruleset.xml"))
         ruleSets = emptyList<String>()
@@ -74,6 +65,23 @@ subprojects {
 
             // Disable jmx in the test environment to avoid issues with easymock
             systemProperty("log4j2.disableJmx", "true")
+
+            // Open JDK internals for XStream / mocking frameworks on Java 25
+            jvmArgs(
+                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                "--add-opens=java.base/java.lang.reflect=ALL-UNNAMED",
+                "--add-opens=java.base/java.util=ALL-UNNAMED",
+                "--add-opens=java.base/java.util.concurrent=ALL-UNNAMED",
+                "--add-opens=java.base/java.util.concurrent.atomic=ALL-UNNAMED",
+                "--add-opens=java.base/java.util.concurrent.locks=ALL-UNNAMED",
+                "--add-opens=java.base/java.io=ALL-UNNAMED",
+                "--add-opens=java.base/java.net=ALL-UNNAMED",
+                "--add-opens=java.base/java.nio=ALL-UNNAMED",
+                "--add-opens=java.base/java.time=ALL-UNNAMED",
+                "--add-opens=java.base/java.text=ALL-UNNAMED",
+                "--add-opens=java.desktop/java.awt=ALL-UNNAMED"
+            )
+
             /* Exclude test suites if property is set. Otherwise tests are executed multiple times
              * in the ci server (via test class and suite).
              * see gradle.properties for default values
@@ -125,14 +133,14 @@ subprojects {
 
     /*
      * Define default eclipse version that is used for resolving
-     * dependencies and building the update site.
+     * dependencies.
      */
-    projectToConf.extra["eclipseVersion"] = "4.8.0"
+    projectToConf.extra["eclipseVersion"] = "4.42.0"
 
     /*
      * Make common dependency definitions accessible by all sub-projects
      */
-    val junitVersion = "junit:junit:4.12"
+    val junitVersion = "junit:junit:4.13.2"
     val log4j2VersionNr = "2.18.0"
     val log4j2Api = "org.apache.logging.log4j:log4j-api:$log4j2VersionNr"
     val log4j2Core = "org.apache.logging.log4j:log4j-core:$log4j2VersionNr"
@@ -201,9 +209,9 @@ tasks {
 
     // TODO: Verify whether this task is used
     register("aggregatedTestReport", TestReport::class) {
-        destinationDir = file("$buildDir/reports/allTests")
+        destinationDirectory.set(layout.buildDirectory.dir("reports/allTests"))
         val testProjects = (subprojects - project(":saros.stf") - project(":saros.stf.test"))
-        reportOn(testProjects.map { it.tasks.getByName("test") })
+        testResults.from(testProjects.map { it.tasks.named<Test>("test") })
 
         group = "Report"
         description = "Triggers the test task on all sub-projects and aggregates the report in a single report"
@@ -233,23 +241,25 @@ tasks {
         dependsOn(
                 ":saros.core:test",
                 ":saros.eclipse:test",
-                ":saros.eclipse:jar")
+                ":saros.eclipse:jar",
+                ":saros.eclipse:dropin")
 
         group = "Build"
         description = "Builds and tests all modules required by Saros for Eclipse"
 
-        from(project(":saros.core").tasks.findByName("jar"))
-        from(project(":saros.eclipse").tasks.findByName("jar"))
+        from(project(":saros.core").tasks.named("jar"))
+        from(project(":saros.eclipse").tasks.named("jar"))
+        from(project(":saros.eclipse").tasks.named("dropin"))
         into("build/distribution/eclipse")
     }
 
     register("sarosStf", Copy::class) {
         dependsOn(
                 "sarosEclipse",
-                "saros.stf:jar"
+                ":saros.stf:jar"
         )
 
-        from(project(":saros.stf").tasks.findByName("jar"))
+        from(project(":saros.stf").tasks.named("jar"))
         into("build/distribution/eclipse")
     }
 
@@ -262,7 +272,7 @@ tasks {
         group = "Build"
         description = "Builds and tests all modules required by the Saros Server"
 
-        from(project(":saros.server").tasks.findByName("jar"))
+        from(project(":saros.server").tasks.named("jar"))
         into("build/distribution/server")
     }
     register("sarosLsp", Copy::class) {
@@ -274,7 +284,7 @@ tasks {
         group = "Build"
         description = "Builds and tests all modules required by the Saros Language Server"
 
-        from(project(":saros.lsp").tasks.findByName("jar"))
+        from(project(":saros.lsp").tasks.named("jar"))
         into("build/distribution/lsp")
     }
 
@@ -287,7 +297,7 @@ tasks {
         group = "Build"
         description = "Builds and tests all modules required by Saros for Intellij"
 
-        from(project(":saros.intellij").configurations.getByName("archives").artifacts.files)
+        from(project(":saros.intellij").tasks.named("buildPlugin"))
         include("*.zip")
         into("build/distribution/intellij")
     }

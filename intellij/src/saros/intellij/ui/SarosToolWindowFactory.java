@@ -1,7 +1,6 @@
 package saros.intellij.ui;
 
-import com.intellij.ide.plugins.IdeaPluginDescriptor;
-import com.intellij.ide.plugins.PluginManagerCore;
+import com.intellij.ide.plugins.PluginDetailsService;
 import com.intellij.openapi.extensions.PluginId;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.ToolWindow;
@@ -16,12 +15,14 @@ public class SarosToolWindowFactory implements ToolWindowFactory {
 
   @Override
   public void createToolWindowContent(@NotNull Project project, @NotNull ToolWindow toolWindow) {
+    SarosComponent.ensureInitialized();
+
     SarosMainPanelView sarosMainPanelView = new SarosMainPanelView(project);
 
-    IdeaPluginDescriptor sarosPluginDescriptor =
-        PluginManagerCore.getPlugin(PluginId.getId(SarosComponent.PLUGIN_ID));
+    PluginDetailsService.PluginDetails sarosPluginDetails =
+        PluginDetailsService.getInstance().findDetails(PluginId.getId(SarosComponent.PLUGIN_ID));
 
-    if (sarosPluginDescriptor == null) {
+    if (sarosPluginDetails == null) {
       throw new IllegalStateException(
           "Could not find Saros plugin using ID " + SarosComponent.PLUGIN_ID);
     }
@@ -30,7 +31,7 @@ public class SarosToolWindowFactory implements ToolWindowFactory {
         toolWindow
             .getContentManager()
             .getFactory()
-            .createContent(sarosMainPanelView, sarosPluginDescriptor.getName(), false);
+            .createContent(sarosMainPanelView, sarosPluginDetails.getName(), false);
     toolWindow.getContentManager().addContent(content);
   }
 }

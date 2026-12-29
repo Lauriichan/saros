@@ -1,9 +1,8 @@
 package saros.intellij.ui.util;
 
 import com.intellij.notification.Notification;
-import com.intellij.notification.NotificationDisplayType;
 import com.intellij.notification.NotificationGroup;
-import com.intellij.notification.NotificationListener;
+import com.intellij.notification.NotificationGroupManager;
 import com.intellij.notification.NotificationType;
 import com.intellij.notification.Notifications;
 import org.apache.log4j.Logger;
@@ -16,10 +15,6 @@ public class NotificationPanel {
   private static final Logger log = Logger.getLogger(NotificationPanel.class);
 
   private static final String GROUP_NOTIFICATION_ID = "sarosNotification";
-  private static final NotificationGroup GROUP_DISPLAY_ID_INFO =
-      new NotificationGroup(GROUP_NOTIFICATION_ID, NotificationDisplayType.BALLOON, true);
-  private static final NotificationListener.UrlOpeningListener URL_OPENING_LISTENER =
-      new NotificationListener.UrlOpeningListener(false);
 
   @Inject private static UIProjectUtils projectUtils;
 
@@ -51,9 +46,10 @@ public class NotificationPanel {
         (project) -> {
           log.info("Showing notification - " + notificationType + ": " + title + " - " + message);
 
+          NotificationGroup group =
+              NotificationGroupManager.getInstance().getNotificationGroup(GROUP_NOTIFICATION_ID);
           final Notification notification =
-              GROUP_DISPLAY_ID_INFO.createNotification(
-                  title, message, notificationType, URL_OPENING_LISTENER);
+              group.createNotification(title, message, notificationType);
 
           EDTExecutor.invokeLater(() -> Notifications.Bus.notify(notification, project));
         });

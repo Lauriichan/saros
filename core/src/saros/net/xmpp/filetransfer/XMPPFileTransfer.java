@@ -3,10 +3,14 @@ package saros.net.xmpp.filetransfer;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.function.BooleanSupplier;
+import org.apache.log4j.Logger;
+import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smackx.filetransfer.FileTransfer;
 
 /** This class provides information about a XMPP file transfer. */
 public class XMPPFileTransfer {
+
+  private static final Logger log = Logger.getLogger(XMPPFileTransfer.class);
 
   private static final int CHECK_SLEEP_MILLIS = 200;
 
@@ -57,12 +61,48 @@ public class XMPPFileTransfer {
    */
   public Optional<IOException> getException() {
     Exception transferException = transfer.getException();
-    if (transferException == null) return Optional.empty();
+    FileTransfer.Error error = transfer.getError();
+    if (transferException == null && error == null) return Optional.empty();
 
-    return Optional.of(
-        new IOException(
-            "File transfer failed. Maybe the remote side canceled the transfer.",
-            transferException));
+    StringBuilder message =
+        new StringBuilder("File transfer failed. Maybe the remote side canceled the transfer.");
+    if (error != null) {
+      message.append(" Error: ").append(error.getMessage());
+    }
+    if (transferException != null) {
+      appendCauseChain(message, transferException);
+      log.error(message.toString(), transferException);
+    } else {
+      log.error(message.toString());
+    }
+
+    return Optional.of(new IOException(message.toString(), transferException));
+  }
+
+  private static void appendCauseChain(StringBuilder message, Throwable throwable) {
+    Throwable current = throwable;
+    int depth = 0;
+    while (current != null && depth < 6) {
+      String detail = current.getMessage();
+      message.append(depth == 0 ? " Cause: " : " -> Caused by: ");
+      message.append(current.getClass().getSimpleName());
+      if (detail != null && !detail.isEmpty()) {
+        message.append(": ").append(detail);
+      }
+
+      Throwable next = null;
+      if (current instanceof XMPPException) {
+        next = ((XMPPException) current).getWrappedThrowable();
+      }
+      if (next == null) {
+        next = current.getCause();
+      }
+      if (next == current) {
+        break;
+      }
+      current = next;
+      depth++;
+    }
   }
 
   /**

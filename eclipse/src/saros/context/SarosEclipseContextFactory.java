@@ -13,6 +13,7 @@ import saros.editor.IEditorManager;
 import saros.monitoring.remote.EclipseRemoteProgressIndicatorFactoryImpl;
 import saros.monitoring.remote.IRemoteProgressIndicatorFactory;
 import saros.negotiation.additional_resource_data.EclipsePossibleRepresentationProvider;
+import saros.negotiation.additional_resource_data.EclipseProjectTypeProvider;
 import saros.preferences.EclipsePreferenceStoreAdapter;
 import saros.preferences.EclipsePreferences;
 import saros.preferences.IPreferenceStore;
@@ -52,6 +53,7 @@ public class SarosEclipseContextFactory extends AbstractContextFactory {
 
       // Additional resource negotiation data providers
       Component.create(EclipsePossibleRepresentationProvider.class),
+      Component.create(EclipseProjectTypeProvider.class),
 
       // UI handlers
       Component.create(HostLeftAloneInSessionHandler.class),

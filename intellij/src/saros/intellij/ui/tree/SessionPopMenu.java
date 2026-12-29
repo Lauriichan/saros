@@ -25,14 +25,23 @@ class SessionPopMenu extends JPopupMenu {
   }
 
   private void createMenuItemToFollowParticipant() {
+    FollowModeManager followModeManager = sarosSession.getComponent(FollowModeManager.class);
+    boolean alreadyFollowing =
+        followModeManager != null && user.equals(followModeManager.getFollowedUser());
+
     JMenuItem menuItemFollowParticipant =
-        new JMenuItem(Messages.SessionPopMenu_follow_user, IconManager.FOLLOW_ICON);
+        new JMenuItem(
+            alreadyFollowing
+                ? Messages.FollowButton_leave_follow_mode_entry
+                : Messages.SessionPopMenu_follow_user,
+            IconManager.FOLLOW_ICON);
 
     menuItemFollowParticipant.addActionListener(
         actionEvent -> {
-          FollowModeManager followModeManager = sarosSession.getComponent(FollowModeManager.class);
-
-          followModeManager.follow(user);
+          FollowModeManager mgr = sarosSession.getComponent(FollowModeManager.class);
+          if (mgr != null) {
+            mgr.follow(alreadyFollowing ? null : user);
+          }
         });
 
     add(menuItemFollowParticipant);

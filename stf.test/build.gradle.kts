@@ -1,5 +1,5 @@
 plugins {
-    id("org.gradle.test-retry") version "1.1.5"
+    id("org.gradle.test-retry") version "1.6.6"
     id("saros.gradle.eclipse.plugin")
 }
 
@@ -12,40 +12,39 @@ sarosEclipse {
     eclipseVersion = eclipseVersionNr
 }
 
-configurations {
-    val implementation by getting {}
-    val testConfig by getting {}
-    // TODO: The custom saros eclipse plugin adds all dependencies to implementation
-    val stfTestCompile by creating {
-        extendsFrom(implementation, testConfig)
-    }
-    val testCompile by getting {
-        extendsFrom(stfTestCompile)
-    }
-}
-
-dependencies {
-    val stfTestCompile by configurations
-    stfTestCompile(project(":saros.stf"))
-    stfTestCompile(project(path = ":saros.stf", configuration = "testing"))
-}
-
 sourceSets {
     create("stfTest") {
         java.srcDirs("test")
     }
 }
 
-open class StfTest : Test() {
+configurations {
+    val implementation = getByName("implementation")
+    val testConfig = getByName("testConfig")
+    // TODO: The custom saros eclipse plugin adds all dependencies to implementation
+    val stfTestImplementation = getByName("stfTestImplementation") {
+        extendsFrom(implementation, testConfig)
+    }
+    getByName("testImplementation") {
+        extendsFrom(stfTestImplementation)
+    }
+}
+
+dependencies {
+    "stfTestImplementation"(project(":saros.stf"))
+    "stfTestImplementation"(project(path = ":saros.stf", configuration = "testing"))
+}
+
+abstract class StfTest : Test() {
     init {
         group = "Verification"
         description = ("Runs the stf tests. Requires a corresponding test environment")
         systemProperty("saros.stf.client.configuration.files", System.getProperty("stf.client.configuration.files", ""))
 
-        testLogging(org.gradle.api.Action<org.gradle.api.tasks.testing.logging.TestLoggingContainer> {
+        testLogging {
             showStandardStreams = true
             setEvents(listOf("started", "passed", "skipped", "failed", "standardOut", "standardError"))
-        })
+        }
 
 
         val failedTests = mutableListOf<String>()

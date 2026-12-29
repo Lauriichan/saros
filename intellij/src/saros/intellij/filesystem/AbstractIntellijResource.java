@@ -2,13 +2,18 @@ package saros.intellij.filesystem;
 
 import static saros.filesystem.IResource.Type.FOLDER;
 
+import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import saros.filesystem.GitIgnoreMatcher;
 import saros.filesystem.IContainer;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
+import saros.filesystem.ShareSelectionFilter;
+import saros.filesystem.ShareSelectionRegistry;
 import saros.intellij.editor.ProjectAPI;
 import saros.util.PathUtils;
 
@@ -83,37 +88,65 @@ public abstract class AbstractIntellijResource implements IResource {
 
   @Override
   public boolean isIgnored() {
-    return isGitConfig() || isExcluded();
+    return ShareSelectionRegistry.applyFilter(referencePoint, relativePath, isDefaultIgnored());
   }
 
   /**
-   * Returns whether this resource is part of the git configuration directory.
-   *
-   * @return whether this resource is part of the git configuration directory
+   * Returns the IDE's default ignore status for this resource before any user overrides from {@link
+   * ShareSelectionRegistry} are applied.
    */
-  private boolean isGitConfig() {
-    String path = PathUtils.toPortableString(relativePath);
+  public boolean isDefaultIgnored() {
+    return ShareSelectionFilter.isConfigFile(relativePath)
+        || isIdeOrVcsMetadata(relativePath)
+        || isIgnoredByGitIgnore()
+        || isIgnoredByProject();
+  }
 
-    return (path.startsWith(".git/")
-        || path.contains("/.git/")
-        || getType() == FOLDER && (path.endsWith("/.git") || path.equals(".git")));
+  private boolean isIgnoredByGitIgnore() {
+    VirtualFile rootFile = referencePoint.getVirtualFile();
+    if (rootFile == null) {
+      return false;
+    }
+
+    String rootPathString = rootFile.getPath();
+    if (rootPathString == null || rootPathString.isEmpty()) {
+      return false;
+    }
+
+    return GitIgnoreMatcher.isIgnored(
+        Paths.get(rootPathString), relativePath, getType() == FOLDER);
   }
 
   /**
-   * Returns whether the resource is located under an excluded root in its project.
-   *
-   * <p>Nonexistent resources are reported as excluded.
-   *
-   * @return whether the resource is located under an excluded root in its project
+   * Returns whether the given relative path is IntelliJ IDEA metadata ({@code .idea}, {@code
+   * *.iml}) or git repository metadata ({@code .git}).
    */
-  private boolean isExcluded() {
+  static boolean isIdeOrVcsMetadata(@NotNull Path relativePath) {
+    for (Path segment : relativePath) {
+      String name = segment.toString();
+      if (name.equals(".git") || name.equals(Project.DIRECTORY_STORE_FOLDER)) {
+        return true;
+      }
+    }
+
+    Path fileName = relativePath.getFileName();
+    return fileName != null && fileName.toString().endsWith(".iml");
+  }
+
+  /**
+   * Returns whether the resource is excluded or ignored by IntelliJ's project index, file type
+   * manager, or VCS ignore rules (e.g. {@code .gitignore}).
+   *
+   * <p>Nonexistent resources are reported as ignored.
+   */
+  private boolean isIgnoredByProject() {
     VirtualFile virtualFile = getVirtualFile();
 
     if (virtualFile == null) {
       return true;
     }
 
-    return ProjectAPI.isExcluded(referencePoint.getProject(), virtualFile);
+    return ProjectAPI.isIgnoredByIde(referencePoint.getProject(), virtualFile);
   }
 
   @Override

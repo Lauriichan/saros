@@ -16,6 +16,7 @@ import saros.intellij.ui.eventhandler.SessionStatusChangeHandler;
 import saros.intellij.ui.util.UIProjectUtils;
 import saros.monitoring.remote.IRemoteProgressIndicatorFactory;
 import saros.negotiation.additional_resource_data.IntellijPossibleRepresentationProvider;
+import saros.negotiation.additional_resource_data.IntellijProjectTypeProvider;
 import saros.preferences.IPreferenceStore;
 import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.BindKey;
@@ -39,6 +40,7 @@ public class SarosIntellijContextFactory extends AbstractContextFactory {
 
       // Additional resource negotiation data providers
       Component.create(IntellijPossibleRepresentationProvider.class),
+      Component.create(IntellijProjectTypeProvider.class),
 
       // UI handlers
       Component.create(NegotiationHandler.class),

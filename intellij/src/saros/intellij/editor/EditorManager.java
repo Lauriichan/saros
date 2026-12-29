@@ -93,6 +93,16 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
         private void execEditorActivity(EditorActivity editorActivity) {
 
           IFile file = editorActivity.getResource();
+          final User user = editorActivity.getSource();
+
+          if (editorActivity.getType() == Type.ACTIVATED) {
+            annotationManager.removeSelectionAnnotationsForOtherFiles(user, file);
+            if (file != null) {
+              log.debug(file + " editor activity received " + editorActivity);
+              editorListenerDispatch.editorActivated(user, file);
+            }
+            return;
+          }
 
           if (file == null) {
             return;
@@ -100,14 +110,9 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
 
           log.debug(file + " editor activity received " + editorActivity);
 
-          final User user = editorActivity.getSource();
-
           switch (editorActivity.getType()) {
-            case ACTIVATED:
-              editorListenerDispatch.editorActivated(user, file);
-              break;
-
             case CLOSED:
+              annotationManager.removeSelectionAnnotation(user, file);
               editorListenerDispatch.editorClosed(user, file);
               break;
             case SAVED:
@@ -139,8 +144,9 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
            * Intellij internally always uses UNIX line separators for editor content
            * -> no line ending denormalization necessary as normalized format matches editor format
            */
-          String replacedText = textEditActivity.getReplacedText();
-          String newText = textEditActivity.getNewText();
+          String replacedText =
+              textEditActivity.getReplacedText().replace("\r\n", "\n").replace('\r', '\n');
+          String newText = textEditActivity.getNewText().replace("\r\n", "\n").replace('\r', '\n');
 
           int start =
               EditorAPI.calculateOffset(calculationEditor, textEditActivity.getStartPosition());
@@ -153,6 +159,7 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
           applyTextEdit(file, document, start, oldEnd, replacedText, newText);
 
           User user = textEditActivity.getSource();
+          annotationManager.removeSelectionAnnotationsForOtherFiles(user, file);
 
           adjustAnnotationsAfterEdit(user, file, editorPool.getEditor(file), start, oldEnd, newEnd);
 
@@ -243,10 +250,15 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
 
           try {
             /*
-             * Disable documentListener temporarily to avoid being notified of
-             * the change
+             * Disable document, caret, selection, and viewport listeners temporarily so remote
+             * edits do not echo back local change or cursor-shift events.
              */
             setLocalDocumentModificationHandlersEnabled(false);
+            sharedIDEContext.setProjectEventHandlersEnabled(
+                ProjectEventHandlerType.CARET_LOCATION_CHANGE_HANDLER, false);
+            sharedIDEContext.setProjectEventHandlersEnabled(
+                ProjectEventHandlerType.TEXT_SELECTION_CHANGE_HANDLER, false);
+            setLocalViewPortChangeHandlersEnabled(false);
 
             boolean writePermission = document.isWritable();
 
@@ -261,6 +273,11 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
             }
 
           } finally {
+            setLocalViewPortChangeHandlersEnabled(true);
+            sharedIDEContext.setProjectEventHandlersEnabled(
+                ProjectEventHandlerType.TEXT_SELECTION_CHANGE_HANDLER, true);
+            sharedIDEContext.setProjectEventHandlersEnabled(
+                ProjectEventHandlerType.CARET_LOCATION_CHANGE_HANDLER, true);
             setLocalDocumentModificationHandlersEnabled(true);
           }
         }

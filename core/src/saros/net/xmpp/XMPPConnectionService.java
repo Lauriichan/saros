@@ -174,34 +174,13 @@ public class XMPPConnectionService {
     if (proxyAddresses != null) this.proxyAddresses = new ArrayList<String>(proxyAddresses);
     else this.proxyAddresses = null;
 
-    this.isProxyEnabled = proxyEnabled;
-    this.gatewayDeviceID = gatewayDeviceID;
-    this.useExternalGatewayDeviceAddress = useExternalGatewayDeviceAddress;
-    this.stunServer = stunServer;
+    this.isProxyEnabled = false;
+    this.gatewayDeviceID = null;
+    this.useExternalGatewayDeviceAddress = false;
+    this.stunServer = null;
     this.stunPort = stunPort;
 
     this.device = null;
-
-    if (this.stunServer != null && this.stunServer.isEmpty()) this.stunServer = null;
-
-    if (this.gatewayDeviceID != null && this.gatewayDeviceID.isEmpty()) this.gatewayDeviceID = null;
-
-    if (this.gatewayDeviceID == null) return;
-
-    /*
-     * perform blocking tasks in the background meanwhile to speed up first
-     * connection attempt, currently it is only UPNP discovery
-     */
-
-    ThreadUtils.runSafeAsync(
-        "upnp-resolver",
-        log,
-        new Runnable() {
-          @Override
-          public void run() {
-            if (upnpService != null) upnpService.getGateways(true);
-          }
-        });
   }
 
   /**
@@ -410,6 +389,15 @@ public class XMPPConnectionService {
      */
     SmackConfiguration.setPacketReplyTimeout(packetReplyTimeout);
 
+    // Relay-only mode: never start/advertise a local P2P SOCKS5 proxy or run STUN/UPnP discovery.
+    // Both Socks5StreamService and Smack FileTransferManager will use the XMPP server's mediated
+    // SOCKS5 proxy when available and fall back to XMPP IBB otherwise.
+    SmackConfiguration.setLocalSocks5ProxyEnabled(false);
+    return;
+  }
+
+  @SuppressWarnings("unused")
+  private void unusedLegacyNetworkComponents() {
     SmackConfiguration.setLocalSocks5ProxyEnabled(isProxyEnabled);
 
     if (!isProxyEnabled) return; // we are done, STUN and UPNP only affect Socks5
