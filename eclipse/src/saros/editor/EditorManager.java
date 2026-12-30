@@ -307,10 +307,16 @@ public class EditorManager implements IEditorManager {
         @Override
         public void userColorChanged(User user) {
           refreshAnnotations();
+          if (locationAnnotationManager != null) {
+            SWTUtils.runSafeSWTAsync(log, locationAnnotationManager::redrawCursorLabels);
+          }
         }
 
         @Override
         public void userLeft(final User user) {
+          if (locationAnnotationManager != null) {
+            SWTUtils.runSafeSWTAsync(log, () -> locationAnnotationManager.clearUserEverywhere(user));
+          }
           Predicate<Annotation> annotationsOfGoneUser =
               new Predicate<Annotation>() {
                 @Override
@@ -461,18 +467,39 @@ public class EditorManager implements IEditorManager {
   }
 
   @Override
-  public String getNormalizedContent(saros.filesystem.IFile wrappedFile) {
-    String content = getContent(wrappedFile);
+  public String getNormalizedContent(final saros.filesystem.IFile wrappedFile) {
+    try {
+      return SWTUtils.runSWTSync(() -> doGetNormalizedContent(wrappedFile));
+    } catch (Exception e) {
+      log.warn("Failed to get normalized editor content for " + wrappedFile, e);
+      return null;
+    }
+  }
 
-    if (content == null) {
+  private String doGetNormalizedContent(saros.filesystem.IFile wrappedFile) {
+    IFile file = ResourceConverter.getDelegate(wrappedFile);
+    FileEditorInput input = new FileEditorInput(file);
+
+    IDocumentProvider provider = EditorAPI.connect(input);
+    if (provider == null) {
+      log.warn("Failed to retrieve the content of " + wrappedFile);
       return null;
     }
 
-    IFile file = ResourceConverter.getDelegate(wrappedFile);
-
-    String lineSeparator = getLineSeparator(file);
-
-    return LineSeparatorNormalizationUtil.normalize(content, lineSeparator);
+    try {
+      IDocument doc = provider.getDocument(input);
+      if (doc == null) {
+        return null;
+      }
+      String content = doc.get();
+      if (content == null) {
+        return null;
+      }
+      String lineSeparator = getLineSeparator(doc, file);
+      return LineSeparatorNormalizationUtil.normalize(content, lineSeparator);
+    } finally {
+      provider.disconnect(input);
+    }
   }
 
   private static String getLineSeparator(IDocument document, IFile file) {
@@ -895,6 +922,32 @@ public class EditorManager implements IEditorManager {
      */
     editorPool.add(editorPart, wrappedFile);
 
+    if (editorPart instanceof org.eclipse.ui.part.MultiPageEditorPart
+        && !editorPool.isManaged(editorPart)) {
+      org.eclipse.ui.part.MultiPageEditorPart multiPage =
+          (org.eclipse.ui.part.MultiPageEditorPart) editorPart;
+      multiPage.addPageChangedListener(
+          event -> {
+            if (session == null || editorPool == null || editorPool.isManaged(editorPart)) {
+              return;
+            }
+            if (EditorAPI.getViewer(editorPart) == null) {
+              return;
+            }
+            editorPool.add(editorPart, wrappedFile);
+            ITextViewer pageViewer = EditorAPI.getViewer(editorPart);
+            if (pageViewer instanceof ISourceViewer) {
+              customAnnotationManager.installPainter((ISourceViewer) pageViewer);
+            }
+            refreshAnnotations(editorPart);
+            generateSelection(editorPart, EditorAPI.getSelection(editorPart));
+            LineRange pageViewport = EditorAPI.getViewport(pageViewer);
+            if (pageViewport != null) {
+              generateViewport(editorPart, pageViewport);
+            }
+          });
+    }
+
     final ITextViewer viewer = EditorAPI.getViewer(editorPart);
 
     if (viewer instanceof ISourceViewer)
@@ -1163,11 +1216,15 @@ public class EditorManager implements IEditorManager {
 
     for (IEditorPart editorPart : editorPool.getEditors(file)) {
 
-      if (editorPart instanceof ITextEditor) {
-        ITextEditor textEditor = (ITextEditor) editorPart;
-        IAnnotationModel model =
-            textEditor.getDocumentProvider().getAnnotationModel(textEditor.getEditorInput());
-        contributionAnnotationManager.insertAnnotation(model, offset, length, source);
+      ITextEditor textEditor = EditorAPI.getTextEditor(editorPart);
+      if (textEditor != null) {
+        IDocumentProvider docProvider = textEditor.getDocumentProvider();
+        if (docProvider != null) {
+          IAnnotationModel model = docProvider.getAnnotationModel(textEditor.getEditorInput());
+          if (model != null) {
+            contributionAnnotationManager.insertAnnotation(model, offset, length, source);
+          }
+        }
       }
     }
   }
@@ -1814,6 +1871,9 @@ public class EditorManager implements IEditorManager {
     session = null;
 
     annotationModelHelper = null;
+    if (locationAnnotationManager != null) {
+      locationAnnotationManager.dispose();
+    }
     locationAnnotationManager = null;
     contributionAnnotationManager.dispose();
     contributionAnnotationManager = null;

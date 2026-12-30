@@ -14,10 +14,18 @@ import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.TreePath;
 import saros.SarosPluginContext;
+import saros.editor.FollowModeManager;
+import saros.editor.IEditorManager;
+import saros.editor.IFollowModeListener;
+import saros.editor.ISharedEditorListener;
+import saros.filesystem.IFile;
 import saros.filesystem.IReferencePoint;
+import saros.intellij.IntellijApplicationLifecycle;
 import saros.intellij.editor.colorstorage.ColorManager;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.views.SarosMainPanelView;
+import saros.net.xmpp.contact.XMPPContactsService;
+import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
@@ -45,8 +53,57 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
   private final DefaultTreeModel treeModel;
 
   @Inject private ISarosSessionManager sessionManager;
+  @Inject private IEditorManager editorManager;
 
   private volatile ISarosSession session;
+  private volatile FollowModeManager followModeManager;
+  private volatile User followedUser;
+
+  private final IFollowModeListener followModeListener =
+      new IFollowModeListener() {
+        @Override
+        public void startedFollowing(User target) {
+          followedUser = target;
+          UIUtil.invokeLaterIfNeeded(treeView::repaint);
+        }
+
+        @Override
+        public void stoppedFollowing(Reason reason) {
+          followedUser = null;
+          UIUtil.invokeLaterIfNeeded(treeView::repaint);
+        }
+      };
+
+  private final ISharedEditorListener sharedEditorListener =
+      new ISharedEditorListener() {
+        @Override
+        public void editorActivated(User user, IFile file) {
+          if (user == null) {
+            return;
+          }
+          UIUtil.invokeLaterIfNeeded(() -> updateActiveEditorNode(user, file));
+        }
+
+        @Override
+        public void editorClosed(User user, IFile file) {
+          if (user == null) {
+            return;
+          }
+          UIUtil.invokeLaterIfNeeded(
+              () -> {
+                DefaultMutableTreeNode nUser = userNodeList.get(user);
+                if (nUser != null && nUser.getChildCount() > 0) {
+                  DefaultMutableTreeNode child = (DefaultMutableTreeNode) nUser.getChildAt(0);
+                  if (child.getUserObject() instanceof ActiveEditorInfo) {
+                    ActiveEditorInfo info = (ActiveEditorInfo) child.getUserObject();
+                    if (file != null && file.equals(info.file)) {
+                      updateActiveEditorNode(user, null);
+                    }
+                  }
+                }
+              });
+        }
+      };
 
   private final ISessionListener sessionListener =
       new ISessionListener() {
@@ -99,6 +156,7 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
                 @Override
                 public void run() {
                   oldSarosSession.removeListener(sessionListener);
+                  detachFollowModeListener();
                   removeSessionNode(oldSarosSession);
 
                   session = null;
@@ -118,17 +176,67 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
     setUserObject(TREE_TITLE_NO_SESSIONS);
 
     sessionManager.addSessionLifecycleListener(sessionLifecycleListener);
+    if (editorManager != null) {
+      editorManager.addSharedEditorListener(sharedEditorListener);
+    }
   }
 
   @Override
   public void dispose() {
     sessionManager.removeSessionLifecycleListener(sessionLifecycleListener);
+    if (editorManager != null) {
+      editorManager.removeSharedEditorListener(sharedEditorListener);
+    }
+    detachFollowModeListener();
 
     ISarosSession currentSession = session;
 
     if (currentSession != null) {
       currentSession.removeListener(sessionListener);
     }
+  }
+
+  boolean isFollowed(User user) {
+    User current = followedUser;
+    return current != null && current.equals(user);
+  }
+
+  private void attachFollowModeListener(ISarosSession newSession) {
+    detachFollowModeListener();
+    FollowModeManager mgr = newSession.getComponent(FollowModeManager.class);
+    if (mgr != null) {
+      followModeManager = mgr;
+      followedUser = mgr.getFollowedUser();
+      mgr.addListener(followModeListener);
+    }
+  }
+
+  private void detachFollowModeListener() {
+    FollowModeManager mgr = followModeManager;
+    followModeManager = null;
+    followedUser = null;
+    if (mgr != null) {
+      mgr.removeListener(followModeListener);
+    }
+  }
+
+  private void updateActiveEditorNode(User user, IFile file) {
+    DefaultMutableTreeNode nUser = userNodeList.get(user);
+    if (nUser == null) {
+      return;
+    }
+    ActiveEditorInfo info = new ActiveEditorInfo(user, file);
+    if (nUser.getChildCount() > 0
+        && ((DefaultMutableTreeNode) nUser.getChildAt(0)).getUserObject()
+            instanceof ActiveEditorInfo) {
+      DefaultMutableTreeNode child = (DefaultMutableTreeNode) nUser.getChildAt(0);
+      child.setUserObject(info);
+      treeModel.nodeChanged(child);
+    } else {
+      DefaultMutableTreeNode child = new DefaultMutableTreeNode(info);
+      treeModel.insertNodeInto(child, nUser, 0);
+    }
+    treeView.expandPath(new TreePath(nUser.getPath()));
   }
 
   /** Sets up the view in cases where there already is a running session when it is initialized. */
@@ -161,6 +269,7 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
     UIUtil.invokeLaterIfNeeded(
         () -> {
           newSarosSession.addListener(sessionListener);
+          attachFollowModeListener(newSarosSession);
           createSessionNode(newSarosSession);
         });
   }
@@ -214,6 +323,7 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
       treeModel.insertNodeInto(referencePointNode, sessionNode, sessionNode.getChildCount());
 
       treeView.reloadModelNode(sessionNode);
+      treeView.expandPath(new TreePath(sessionNode.getPath()));
     }
   }
 
@@ -320,7 +430,8 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
 
     @Override
     public ImageIcon getIcon() {
-      return ColorManager.createColorSwatchIcon(ColorManager.getUserColor(user));
+      return ColorManager.createUserTreeIcon(
+          IconManager.CONTACT_ONLINE_ICON, ColorManager.getUserColor(user));
     }
 
     /**
@@ -330,7 +441,7 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
      * @return the label to use for the node of the given user
      */
     private static String getUserNodeLabel(User user) {
-      String userName = CoreUtils.determineUserDisplayName(user);
+      String userName = resolveRemoteUserDisplayName(user);
 
       if (!user.isHost()) {
         return userName;
@@ -339,9 +450,26 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
         return "<html><i><b>Host</b></i> " + userName + "</html>";
       }
     }
+
+    private static String resolveRemoteUserDisplayName(User user) {
+      if (!user.isLocal()) {
+        try {
+          saros.context.ContainerContext ctx =
+              IntellijApplicationLifecycle.getInstance().getSarosContext();
+          Preferences prefs = ctx.getComponent(Preferences.class);
+          XMPPContactsService contacts = ctx.getComponent(XMPPContactsService.class);
+          if (prefs != null) {
+            return prefs.getDisplayName(user.getJID(), contacts);
+          }
+        } catch (RuntimeException ignored) {
+          // Fallback when lifecycle is unavailable
+        }
+      }
+      return CoreUtils.determineUserDisplayName(user);
+    }
   }
 
-  private static class ReferencePointInfo extends LeafInfo {
+  static class ReferencePointInfo extends LeafInfo {
     private final IReferencePoint referencePoint;
 
     public ReferencePointInfo(IReferencePoint referencePoint) {
@@ -356,6 +484,24 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
     @Override
     public String toString() {
       return referencePoint.getName();
+    }
+  }
+
+  static class ActiveEditorInfo extends LeafInfo {
+    final User user;
+    final IFile file;
+
+    ActiveEditorInfo(User user, IFile file) {
+      super(
+          file != null
+              ? file.getReferencePointRelativePath().toString()
+              : "non-shared file open");
+      this.user = user;
+      this.file = file;
+    }
+
+    boolean isSharedFile() {
+      return file != null;
     }
   }
 }

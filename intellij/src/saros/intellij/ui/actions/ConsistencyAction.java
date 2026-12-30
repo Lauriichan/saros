@@ -1,15 +1,20 @@
 package saros.intellij.ui.actions;
 
+import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.progress.Task;
+import org.jetbrains.annotations.NotNull;
 import saros.concurrent.watchdog.ConsistencyWatchdogClient;
 import saros.intellij.runtime.EDTExecutor;
 import saros.intellij.ui.Messages;
-import saros.intellij.ui.widgets.progress.ProgressFrame;
+import saros.intellij.ui.widgets.progress.ProgressMonitorAdapter;
 import saros.monitoring.IProgressMonitor;
-import saros.util.ThreadUtils;
 
-/** Performs a resource recovery to resolve detected inconsistencies. */
+/** Performs a resource recovery to resolve detected inconsistencies using native IDEA progress. */
 public class ConsistencyAction extends AbstractSarosAction {
   public static final String NAME = "consistency";
+
+  private final ConsistencyWatchdogClient watchdogClient;
 
   @Override
   public String getActionName() {
@@ -20,24 +25,26 @@ public class ConsistencyAction extends AbstractSarosAction {
     this.watchdogClient = watchdogClient;
   }
 
-  private ConsistencyWatchdogClient watchdogClient;
-
-  /** This method starts {@link ConsistencyWatchdogClient#runRecovery(IProgressMonitor)}. */
   @Override
   public void execute() {
     log.debug("user activated CW recovery.");
 
-    final ProgressFrame progress = new ProgressFrame("Consistency action");
+    ProgressManager.getInstance()
+        .run(
+            new Task.Backgroundable(
+                null, Messages.ConsistencyAction_progress_perform_recovery, true) {
+              @Override
+              public void run(@NotNull ProgressIndicator indicator) {
+                ProgressMonitorAdapter progress = new ProgressMonitorAdapter(indicator);
+                progress.beginTask(
+                    Messages.ConsistencyAction_progress_perform_recovery, IProgressMonitor.UNKNOWN);
+                watchdogClient.runRecovery(progress);
+              }
 
-    progress.setFinishListener(() -> EDTExecutor.invokeLater(this::actionPerformed));
-
-    ThreadUtils.runSafeAsync(
-        log,
-        () -> {
-          progress.beginTask(
-              Messages.ConsistencyAction_progress_perform_recovery, IProgressMonitor.UNKNOWN);
-
-          watchdogClient.runRecovery(progress);
-        });
+              @Override
+              public void onFinished() {
+                EDTExecutor.invokeLater(ConsistencyAction.this::actionPerformed);
+              }
+            });
   }
 }

@@ -59,13 +59,17 @@ public class SessionHeaderElement extends HeaderElement {
 
     if (sessionInput == null || sessionInput.getSession() == null) return new Object[0];
 
-    final List<UserElement> userElements = new ArrayList<UserElement>();
+    final List<Object> children = new ArrayList<>();
+
+    if (!sessionInput.getSession().getReferencePoints().isEmpty()) {
+      children.add(new SharedProjectsHeaderElement(sessionInput.getSession()));
+    }
 
     final List<User> users = sessionInput.getSession().getUsers();
 
-    for (final User user : users) userElements.add(new UserElement(user, editorManager, collector));
+    for (final User user : users) children.add(new UserElement(user, editorManager, collector));
 
-    return userElements.toArray();
+    return children.toArray();
   }
 
   @Override

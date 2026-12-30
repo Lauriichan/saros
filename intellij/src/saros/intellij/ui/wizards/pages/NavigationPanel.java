@@ -1,17 +1,17 @@
 package saros.intellij.ui.wizards.pages;
 
-import com.intellij.util.ui.JBInsets;
+import com.intellij.ui.IdeBorderFactory;
+import com.intellij.ui.SideBorder;
+import com.intellij.util.ui.JBUI;
+import com.intellij.util.ui.UIUtil;
 import java.awt.BorderLayout;
+import java.awt.FlowLayout;
 import java.awt.event.ActionListener;
-import javax.swing.Box;
-import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JPanel;
-import javax.swing.JSeparator;
-import javax.swing.border.EmptyBorder;
 import saros.intellij.ui.wizards.Wizard;
 
-/** Default navigation panel with a progress bar and back, next, cancel buttons. */
+/** Theme-aware navigation panel with Back, Next/Finish, and Cancel buttons. */
 public class NavigationPanel extends JPanel {
   public enum Position {
     FIRST,
@@ -23,14 +23,14 @@ public class NavigationPanel extends JPanel {
   public static final String BACK_ACTION = "back";
   public static final String CANCEL_ACTION = "cancel";
 
-  public static final String TITLE_NEXT = "Next>>>";
-  public static final String TITLE_BACK = "<<<Back";
+  public static final String TITLE_NEXT = "Next";
+  public static final String TITLE_BACK = "Back";
   public static final String TITLE_CANCEL = "Cancel";
   public static final String TITLE_FINISH = "Finish";
 
-  private JButton backButton;
-  private JButton nextButton;
-  private JButton cancelButton;
+  private final JButton backButton;
+  private final JButton nextButton;
+  private final JButton cancelButton;
 
   public NavigationPanel() {
     backButton = new JButton(TITLE_BACK);
@@ -41,61 +41,44 @@ public class NavigationPanel extends JPanel {
 
   private void createUIComponents() {
     setLayout(new BorderLayout());
+    setBackground(UIUtil.getPanelBackground());
+    setBorder(
+        JBUI.Borders.compound(
+            IdeBorderFactory.createBorder(SideBorder.TOP),
+            JBUI.Borders.empty(6, 12)));
 
-    Box box = new Box(BoxLayout.X_AXIS);
-
-    add(new JSeparator(), BorderLayout.NORTH);
-
-    box.setBorder(new EmptyBorder(new JBInsets(5, 10, 5, 10)));
+    JPanel buttons = new JPanel(new FlowLayout(FlowLayout.RIGHT, JBUI.scale(8), 0));
+    buttons.setOpaque(false);
 
     backButton.setActionCommand(BACK_ACTION);
-    box.add(backButton);
-    box.add(Box.createHorizontalStrut(10));
-
     nextButton.setActionCommand(NEXT_ACTION);
-    box.add(nextButton);
-
     cancelButton.setActionCommand(CANCEL_ACTION);
-    box.add(Box.createHorizontalStrut(10));
-    box.add(cancelButton);
 
-    add(box, BorderLayout.EAST);
+    buttons.add(backButton);
+    buttons.add(nextButton);
+    buttons.add(cancelButton);
+
+    add(buttons, BorderLayout.EAST);
   }
 
-  /**
-   * Adds action listener to all buttons.
-   *
-   * @param actionListener action listener
-   */
   public void addActionListener(ActionListener actionListener) {
     backButton.addActionListener(actionListener);
     nextButton.addActionListener(actionListener);
     cancelButton.addActionListener(actionListener);
   }
 
-  /**
-   * Methods changes enable status of back and next buttons according to position in the page list
-   * (see <code>WizardPageModel</code> in {@link Wizard}.
-   *
-   * @param position page position in the page list
-   * @param backButtonEnabled
-   * @param nextButtonEnabled
-   */
   public void setPosition(Position position, boolean backButtonEnabled, boolean nextButtonEnabled) {
     switch (position) {
       case FIRST:
         backButton.setEnabled(false);
-
         nextButton.setEnabled(nextButtonEnabled);
         break;
       case MIDDLE:
         backButton.setEnabled(backButtonEnabled);
-
         nextButton.setEnabled(nextButtonEnabled);
         break;
       case LAST:
         backButton.setEnabled(backButtonEnabled);
-
         nextButton.setEnabled(nextButtonEnabled);
         nextButton.setText(TITLE_FINISH);
         nextButton.repaint();

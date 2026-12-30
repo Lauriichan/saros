@@ -2,6 +2,7 @@ package saros.intellij.editor;
 
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -36,9 +37,13 @@ class EditorPool {
    */
   void add(@NotNull IFile file, @NotNull Editor editor) {
 
-    editors.put(file, editor);
+    Editor previous = editors.put(file, editor);
+    if (previous != null && previous != editor) {
+      LocalSelectionHighlighterManager.getInstance().unregisterSharedEditor(previous);
+    }
 
     backgroundEditorPool.dropBackgroundEditor(file);
+    LocalSelectionHighlighterManager.getInstance().registerSharedEditor(editor);
   }
 
   /**
@@ -48,7 +53,10 @@ class EditorPool {
    */
   void removeEditor(@NotNull IFile file) {
 
-    editors.remove(file);
+    Editor removed = editors.remove(file);
+    if (removed != null) {
+      LocalSelectionHighlighterManager.getInstance().unregisterSharedEditor(removed);
+    }
   }
 
   /**
@@ -159,8 +167,14 @@ class EditorPool {
     return Collections.unmodifiableMap(editors);
   }
 
-  /** Removes all mappings from the editor pool. */
+  /** Refreshes the local user's Saros selection colors across all open editors. */
+  void refreshLocalSelectionColors(@Nullable EditorColorsScheme newBaseScheme) {
+    LocalSelectionHighlighterManager.getInstance().refreshAll(newBaseScheme);
+  }
+
+  /** Removes all mappings and unregisters shared local selection highlighters. */
   void clear() {
     editors.clear();
+    LocalSelectionHighlighterManager.getInstance().clearSharedEditors();
   }
 }

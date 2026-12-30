@@ -4,13 +4,16 @@ import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
-import com.intellij.util.ui.JBInsets;
+import com.intellij.util.ui.JBUI;
+import com.intellij.util.ui.UIUtil;
 import java.awt.BorderLayout;
 import java.awt.CardLayout;
 import java.awt.Dimension;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -88,14 +91,27 @@ public abstract class Wizard extends JDialog {
 
     wizardPageModel = new WizardPageModel();
 
-    setMinimumSize(new Dimension(600, 400));
-    setPreferredSize(new Dimension(600, 400));
+    setMinimumSize(JBUI.size(640, 480));
+    setPreferredSize(JBUI.size(640, 480));
     setResizable(true);
+    setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+    addWindowListener(
+        new WindowAdapter() {
+          @Override
+          public void windowClosing(WindowEvent e) {
+            AbstractWizardPage current = wizardPageModel.getCurrentPage();
+            if (current != null) {
+              current.actionCancel();
+            }
+            close();
+          }
+        });
 
     navigationPanel = new NavigationPanel();
     navigationPanel.addActionListener(navigationListener);
 
     cardPanel = new JPanel();
+    cardPanel.setBackground(UIUtil.getPanelBackground());
 
     cardLayout = new CardLayout();
     cardPanel.setLayout(cardLayout);
@@ -112,11 +128,12 @@ public abstract class Wizard extends JDialog {
 
   /** Creates UI. Must only be called explicitly after all pages for the wizard are registered. */
   public void create() {
+    getContentPane().setBackground(UIUtil.getPanelBackground());
     setLayout(new BorderLayout());
 
     getContentPane().add(headerPanel, BorderLayout.NORTH);
 
-    cardPanel.setBorder(new EmptyBorder(new JBInsets(5, 10, 5, 10)));
+    cardPanel.setBorder(JBUI.Borders.empty(8, 12));
     cardPanel.setVisible(true);
 
     getContentPane().add(cardPanel, BorderLayout.CENTER);

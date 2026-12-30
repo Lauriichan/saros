@@ -90,12 +90,6 @@ public class ImageManager {
   public static final Image DLCL_XMPP_CONNECTED =
       getImage("icons/dlcl16/xmpp_disconnect_tsk.png"); // $NON-NLS-1$
 
-  public static final Image ELCL_CONTACT_SKYPE_CALL =
-      getImage("icons/elcl16/contact_skype_call_tsk.png"); // $NON-NLS-1$
-
-  public static final Image DLCL_CONTACT_SKYPE_CALL =
-      getImage("icons/dlcl16/contact_skype_call_tsk.png"); // $NON-NLS-1$
-
   public static final Image ELCL_CONTACT_ADD =
       getImage("icons/elcl16/contact_add_tsk.png"); // $NON-NLS-1$
 

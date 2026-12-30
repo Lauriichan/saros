@@ -5,6 +5,7 @@ import static saros.filesystem.IResource.Type.REFERENCE_POINT;
 import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ContentIterator;
 import com.intellij.openapi.vfs.LocalFileSystem;
@@ -17,11 +18,13 @@ import com.intellij.openapi.vfs.VirtualFileListener;
 import com.intellij.openapi.vfs.VirtualFileMoveEvent;
 import com.intellij.openapi.vfs.VirtualFilePropertyEvent;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.MessageFormat;
 import java.util.Deque;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import org.apache.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
@@ -38,15 +41,16 @@ import saros.filesystem.IFile;
 import saros.filesystem.IFolder;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
-import saros.intellij.editor.DocumentAPI;
 import saros.intellij.editor.EditorManager;
 import saros.intellij.editor.LocalEditorHandler;
 import saros.intellij.editor.ProjectAPI;
 import saros.intellij.editor.annotations.AnnotationManager;
 import saros.intellij.eventhandler.IApplicationEventHandler;
 import saros.intellij.eventhandler.editor.document.LocalDocumentModificationActivityDispatcher;
+import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.filesystem.VirtualFileConverter;
 import saros.intellij.runtime.EDTExecutor;
+import saros.intellij.runtime.FilesystemRunner;
 import saros.intellij.ui.Messages;
 import saros.intellij.ui.util.NotificationPanel;
 import saros.observables.FileReplacementInProgressObservable;
@@ -66,6 +70,36 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
     implements IApplicationEventHandler {
 
   private static final Logger log = Logger.getLogger(LocalFilesystemModificationHandler.class);
+
+  private static volatile LocalFilesystemModificationHandler activeInstance;
+
+  /**
+   * Shared files whose {@code FileActivity(CREATED)} is currently being snapshotted and dispatched.
+   * Prevents {@link LocalDocumentModificationActivityDispatcher} from emitting racing/duplicate
+   * {@code TextEditActivity}s for edits already captured in the authoritative creation snapshot.
+   */
+  private static final Set<IFile> FILES_BEING_CREATED = ConcurrentHashMap.newKeySet();
+
+  /**
+   * Returns {@code true} if a creation activity is currently being dispatched for {@code file}.
+   */
+  public static boolean isFileCreationInProgress(@NotNull IFile file) {
+    return FILES_BEING_CREATED.contains(file);
+  }
+
+  /**
+   * Normalizes CRLF ({@code \r\n}) and lone CR ({@code \r}) line endings to LF ({@code \n}) for
+   * text files so disk snapshots match IntelliJ's always-LF {@link Document#getText()}.
+   */
+  @NotNull
+  static byte[] normalizeTextFileContent(@NotNull byte[] rawBytes, @NotNull Charset charset) {
+    String text = new String(rawBytes, charset);
+    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+    if (normalized.equals(text)) {
+      return rawBytes;
+    }
+    return normalized.getBytes(charset);
+  }
 
   private final Project project;
 
@@ -113,6 +147,11 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
         }
 
         @Override
+        public void contentsChanged(@NotNull VirtualFileEvent event) {
+          generateUncachedTextContentChange(event);
+        }
+
+        @Override
         public void beforeFileDeletion(@NotNull VirtualFileEvent event) {
           generateResourceDeletionActivity(event);
         }
@@ -150,6 +189,7 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
 
   @Override
   public void initialize() {
+    activeInstance = this;
     EDTExecutor.invokeAndWait(
         () -> session.addActivityProducer(LocalFilesystemModificationHandler.this),
         ModalityState.defaultModalityState());
@@ -159,12 +199,99 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
 
   @Override
   public void dispose() {
+    if (activeInstance == this) {
+      activeInstance = null;
+    }
     EDTExecutor.invokeAndWait(
         () -> session.removeActivityProducer(LocalFilesystemModificationHandler.this),
         ModalityState.defaultModalityState());
 
     disposed = true;
     setEnabled(false);
+  }
+
+  /**
+   * Dispatches {@link FolderCreatedActivity} (for ancestor and child folders) and normalized {@link
+   * FileActivity} creation activities for a file or folder dynamically included in synchronization
+   * during an active session.
+   */
+  public static void syncIncludedResource(
+      @NotNull ISarosSession targetSession,
+      @NotNull IntellijReferencePoint referencePoint,
+      @NotNull VirtualFile target) {
+    LocalFilesystemModificationHandler handler = activeInstance;
+    if (handler == null || handler.session != targetSession) {
+      return;
+    }
+    handler.syncIncludedResourceInternal(referencePoint, target);
+  }
+
+  private void syncIncludedResourceInternal(
+      @NotNull IntellijReferencePoint referencePoint, @NotNull VirtualFile target) {
+    VirtualFile root = referencePoint.getVirtualFile();
+    boolean exists =
+        FilesystemRunner.runReadAction(() -> target.exists() && !target.equals(root));
+    if (!exists) {
+      return;
+    }
+
+    User localUser = session.getLocalUser();
+
+    // Ensure every ancestor directory between referencePoint root and target exists remotely.
+    Deque<IFolder> ancestorFolders = new ConcurrentLinkedDeque<>();
+    FilesystemRunner.runReadAction(
+        () -> {
+          VirtualFile parent = target.getParent();
+          while (parent != null && !parent.equals(root)) {
+            IResource ancestorRes = VirtualFileConverter.convertToResource(parent, referencePoint);
+            if (ancestorRes instanceof IFolder) {
+              ancestorFolders.push((IFolder) ancestorRes);
+            }
+            parent = parent.getParent();
+          }
+          return null;
+        });
+    for (IFolder ancestor : ancestorFolders) {
+      dispatchActivity(new FolderCreatedActivity(localUser, ancestor));
+    }
+
+    dispatchIncludedTree(referencePoint, target, localUser);
+  }
+
+  private void dispatchIncludedTree(
+      @NotNull IntellijReferencePoint referencePoint,
+      @NotNull VirtualFile vf,
+      @NotNull User localUser) {
+    IResource resource =
+        FilesystemRunner.runReadAction(() -> VirtualFileConverter.convertToResource(vf, referencePoint));
+    if (resource == null || resource.isIgnored()) {
+      return;
+    }
+
+    boolean isDirectory = FilesystemRunner.runReadAction(vf::isDirectory);
+    if (isDirectory) {
+      if (resource instanceof IFolder) {
+        dispatchActivity(new FolderCreatedActivity(localUser, (IFolder) resource));
+      }
+      VirtualFile[] children = FilesystemRunner.runReadAction(vf::getChildren);
+      if (children != null) {
+        for (VirtualFile child : children) {
+          dispatchIncludedTree(referencePoint, child, localUser);
+        }
+      }
+    } else if (resource instanceof IFile) {
+      byte[] content = getContent(vf);
+      String charsetName = FilesystemRunner.runReadAction(() -> vf.getCharset().name());
+      dispatchActivity(
+          new FileActivity(
+              localUser,
+              Type.CREATED,
+              FileActivity.Purpose.ACTIVITY,
+              (IFile) resource,
+              null,
+              content,
+              charsetName));
+    }
   }
 
   /**
@@ -251,9 +378,10 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
     }
 
     if (!virtualFile.getFileType().isBinary()) {
-      // modification already handled by document modification handler
+      // Cached document edits are handled by LocalDocumentModificationActivityDispatcher;
+      // uncached VFS text writes (e.g. file template writes) are handled in contentsChanged.
       log.debug(
-          "Ignoring content change on the virtual file level for text resource "
+          "Deferring content change on the virtual file level for text resource "
               + virtualFile
               + ", requested by: "
               + virtualFileEvent.getRequestor());
@@ -265,6 +393,66 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
               + virtualFile
               + ", requested by: "
               + virtualFileEvent.getRequestor());
+    }
+  }
+
+  /**
+   * Handles VFS-level text file writes (such as template initialization on {@code New -> Java
+   * Class}) when no cached {@link Document} exists yet so {@link
+   * LocalDocumentModificationActivityDispatcher} will not fire.
+   */
+  private void generateUncachedTextContentChange(@NotNull VirtualFileEvent virtualFileEvent) {
+    assert enabled : "the contents changed listener was triggered while it was disabled";
+
+    if (virtualFileEvent.isFromSave() || virtualFileEvent.isFromRefresh()) {
+      return;
+    }
+
+    VirtualFile virtualFile = virtualFileEvent.getFile();
+    if (virtualFile.isDirectory() || virtualFile.getFileType().isBinary()) {
+      return;
+    }
+
+    IResource resource =
+        VirtualFileConverter.convertToResource(session.getReferencePoints(), virtualFile);
+    if (!(resource instanceof IFile) || !session.isShared(resource)) {
+      return;
+    }
+
+    IFile file = (IFile) resource;
+    if (FILES_BEING_CREATED.contains(file)) {
+      return;
+    }
+
+    Document cachedDocument =
+        FilesystemRunner.runReadAction(
+            () -> FileDocumentManager.getInstance().getCachedDocument(virtualFile));
+    if (cachedDocument != null) {
+      // Modification will be handled by LocalDocumentModificationActivityDispatcher
+      return;
+    }
+
+    FILES_BEING_CREATED.add(file);
+    try {
+      Charset charset = virtualFile.getCharset();
+      byte[] rawBytes = virtualFile.contentsToByteArray();
+      byte[] content = normalizeTextFileContent(rawBytes, charset);
+
+      FileActivity activity =
+          new FileActivity(
+              session.getLocalUser(),
+              Type.CREATED,
+              FileActivity.Purpose.ACTIVITY,
+              file,
+              null,
+              content,
+              charset.name());
+
+      dispatchActivity(activity);
+    } catch (IOException e) {
+      log.warn("Could not read updated content for file " + virtualFile, e);
+    } finally {
+      FILES_BEING_CREATED.remove(file);
     }
   }
 
@@ -303,27 +491,34 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
 
     if (createdVirtualFile.isDirectory()) {
       activity = new FolderCreatedActivity(user, (IFolder) resource);
+      dispatchActivity(activity);
 
     } else {
+      IFile createdFile = (IFile) resource;
       String charset = createdVirtualFile.getCharset().name();
 
-      byte[] content = getContent(createdVirtualFile);
+      FILES_BEING_CREATED.add(createdFile);
+      try {
+        byte[] content = getContent(createdVirtualFile);
 
-      activity =
-          new FileActivity(
-              user,
-              Type.CREATED,
-              FileActivity.Purpose.ACTIVITY,
-              (IFile) resource,
-              null,
-              content,
-              charset);
-    }
+        activity =
+            new FileActivity(
+                user,
+                Type.CREATED,
+                FileActivity.Purpose.ACTIVITY,
+                createdFile,
+                null,
+                content,
+                charset);
 
-    dispatchActivity(activity);
+        dispatchActivity(activity);
+      } finally {
+        FILES_BEING_CREATED.remove(createdFile);
+      }
 
-    if (!createdVirtualFile.isDirectory() && ProjectAPI.isOpen(project, createdVirtualFile)) {
-      setUpCreatedFileState((IFile) resource);
+      if (ProjectAPI.isOpen(project, createdVirtualFile)) {
+        setUpCreatedFileState(createdFile);
+      }
     }
   }
 
@@ -368,13 +563,18 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
     User user = session.getLocalUser();
     String charset = copy.getCharset().name();
 
-    byte[] content = getContent(copy);
+    FILES_BEING_CREATED.add(copyWrapper);
+    try {
+      byte[] content = getContent(copy);
 
-    IActivity activity =
-        new FileActivity(
-            user, Type.CREATED, FileActivity.Purpose.ACTIVITY, copyWrapper, null, content, charset);
+      IActivity activity =
+          new FileActivity(
+              user, Type.CREATED, FileActivity.Purpose.ACTIVITY, copyWrapper, null, content, charset);
 
-    dispatchActivity(activity);
+      dispatchActivity(activity);
+    } finally {
+      FILES_BEING_CREATED.remove(copyWrapper);
+    }
   }
 
   /**
@@ -1046,21 +1246,29 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
    * @see VirtualFile
    */
   private byte[] getContent(VirtualFile file) {
-    Document document = DocumentAPI.getDocument(file);
+    // Prefer cached document without forcing Document creation so subsequent uncached VFS writes
+    // (e.g. template initialization) remain visible to contentsChanged().
+    Document document =
+        FilesystemRunner.runReadAction(
+            () -> FileDocumentManager.getInstance().getCachedDocument(file));
 
     try {
+      Charset charset = FilesystemRunner.runReadAction(file::getCharset);
       if (document != null) {
-        return document.getText().getBytes(file.getCharset().name());
+        String text = FilesystemRunner.runReadAction(document::getText);
+        return text.getBytes(charset);
 
       } else {
         log.debug(
-            "Could not get Document for file "
+            "Could not get cached Document for file "
                 + file
-                + ", using file content on disk instead. This content might"
-                + " not correctly represent the current state of the file"
-                + " in Intellij.");
+                + ", using normalized file content on disk instead.");
 
-        return file.contentsToByteArray();
+        byte[] rawBytes = file.contentsToByteArray();
+        if (!file.getFileType().isBinary()) {
+          return normalizeTextFileContent(rawBytes, charset);
+        }
+        return rawBytes;
       }
 
     } catch (IOException e) {

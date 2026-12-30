@@ -84,6 +84,8 @@ public class ConsistencyButton extends AbstractSessionToolbarButton {
 
     addActionListener(actionListener);
     setEnabled(false);
+    setIcon(IconManager.IN_SYNC_ICON);
+    setDisabledIcon(null);
 
     setInitialState();
   }
@@ -98,6 +100,7 @@ public class ConsistencyButton extends AbstractSessionToolbarButton {
   @Override
   void sessionStarted(ISarosSession newSarosSession) {
     setToolTipText(Messages.ConsistencyButton_tooltip_no_inconsistency);
+    setDisabledIcon(IconManager.IN_SYNC_ICON);
 
     if (!newSarosSession.isHost()) {
       setSarosSession(newSarosSession);
@@ -115,7 +118,8 @@ public class ConsistencyButton extends AbstractSessionToolbarButton {
 
     setEnabled(false);
     setToolTipText(Messages.ConsistencyButton_tooltip_functionality);
-    setButtonIcon(IconManager.IN_SYNC_ICON);
+    setIcon(IconManager.IN_SYNC_ICON);
+    setDisabledIcon(null);
   }
 
   private class SessionInconsistencyState {

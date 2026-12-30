@@ -105,15 +105,8 @@ public class ConfigurationWizard extends Wizard {
    */
   protected void setConfiguration() {
 
-    String skypeUsername =
-        (configurationSettingsWizardPage.isSkypeUsage())
-            ? configurationSettingsWizardPage.getSkypeUsername()
-            : "";
-
     preferences.setValue(
         PreferenceConstants.AUTO_CONNECT, configurationSettingsWizardPage.isAutoConnect());
-
-    preferences.setValue(PreferenceConstants.SKYPE_USERNAME, skypeUsername);
 
     int colorID = colorChooserWizardPage.getSelectedColor();
 

@@ -121,6 +121,11 @@ public class FollowButton extends AbstractSessionToolbarButton {
     setEnabled(false);
   }
 
+  public void showPopupMenu(@NotNull java.awt.Component invoker, int x, int y) {
+    createMenu();
+    popupMenu.show(invoker, x, y);
+  }
+
   private void createMenu() {
     popupMenu = new JBPopupMenu();
 

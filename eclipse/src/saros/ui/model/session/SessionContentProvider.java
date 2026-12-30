@@ -2,6 +2,10 @@ package saros.ui.model.session;
 
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.log4j.Logger;
+import org.eclipse.jface.preference.IPreferenceStore;
+import org.eclipse.jface.util.IPropertyChangeListener;
+import org.eclipse.jface.viewers.StructuredViewer;
 import org.eclipse.jface.viewers.Viewer;
 import saros.SarosPluginContext;
 import saros.awareness.AwarenessInformationCollector;
@@ -10,9 +14,11 @@ import saros.editor.FollowModeManager;
 import saros.editor.IFollowModeListener;
 import saros.editor.ISharedEditorListener;
 import saros.filesystem.IFile;
+import saros.filesystem.IReferencePoint;
 import saros.net.xmpp.contact.IContactsUpdate;
 import saros.net.xmpp.contact.IContactsUpdate.UpdateType;
 import saros.net.xmpp.contact.XMPPContactsService;
+import saros.preferences.PreferenceConstants;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
 import saros.session.ISessionListener;
@@ -25,6 +31,8 @@ import saros.ui.util.SWTUtils;
 import saros.ui.util.ViewerUtils;
 
 public class SessionContentProvider extends TreeContentProvider {
+
+  private static final Logger log = Logger.getLogger(SessionContentProvider.class);
 
   private Viewer viewer;
 
@@ -40,12 +48,39 @@ public class SessionContentProvider extends TreeContentProvider {
 
   @Inject private AwarenessInformationCollector collector;
 
+  @Inject private IPreferenceStore preferenceStore;
+
+  private final IPropertyChangeListener preferenceListener =
+      event -> {
+        String prop = event.getProperty();
+        if (PreferenceConstants.LOCAL_NICKNAME.equals(prop)
+            || PreferenceConstants.REMOTE_NICKNAMES.equals(prop)
+            || PreferenceConstants.FAVORITE_SESSION_COLOR_HEX.equals(prop)) {
+          SWTUtils.runSafeSWTAsync(
+              log,
+              () -> {
+                if (viewer == null || viewer.getControl() == null || viewer.getControl().isDisposed()) {
+                  return;
+                }
+                if (viewer instanceof StructuredViewer) {
+                  ((StructuredViewer) viewer).refresh(true);
+                } else {
+                  viewer.refresh();
+                }
+                viewer.getControl().redraw();
+              });
+        }
+      };
+
   public SessionContentProvider(TreeContentProvider additionalContent) {
     SarosPluginContext.initComponent(this);
 
     this.additionalContentProvider = additionalContent;
 
     editorManager.addSharedEditorListener(sharedEditorListener);
+    if (preferenceStore != null) {
+      preferenceStore.addPropertyChangeListener(preferenceListener);
+    }
   }
 
   private FollowModeManager followModeManager;
@@ -127,6 +162,12 @@ public class SessionContentProvider extends TreeContentProvider {
           ViewerUtils.refresh(viewer, true);
 
           // FIXME expand the sessionHeaderElement not the whole viewer
+          ViewerUtils.expandAll(viewer);
+        }
+
+        @Override
+        public void resourcesAdded(IReferencePoint referencePoint) {
+          ViewerUtils.refresh(viewer, true);
           ViewerUtils.expandAll(viewer);
         }
 
@@ -223,6 +264,8 @@ public class SessionContentProvider extends TreeContentProvider {
     if (currentContactsService != null) currentContactsService.removeListener(contactsUpdate);
 
     editorManager.removeSharedEditorListener(sharedEditorListener);
+
+    if (preferenceStore != null) preferenceStore.removePropertyChangeListener(preferenceListener);
 
     if (followModeManager != null) followModeManager.removeListener(localFollowModeChanges);
 

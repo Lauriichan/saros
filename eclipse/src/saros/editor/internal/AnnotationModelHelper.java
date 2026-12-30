@@ -15,6 +15,7 @@ import org.eclipse.ui.IEditorInput;
 import org.eclipse.ui.IEditorPart;
 import org.eclipse.ui.texteditor.DocumentProviderRegistry;
 import org.eclipse.ui.texteditor.IDocumentProvider;
+import org.eclipse.ui.texteditor.ITextEditor;
 import saros.util.Predicate;
 
 /** This class holds convenience methods for managing annotations. */
@@ -109,10 +110,26 @@ public class AnnotationModelHelper {
   }
 
   public IAnnotationModel retrieveAnnotationModel(IEditorPart editorPart) {
-    IEditorInput input = editorPart.getEditorInput();
-    IDocumentProvider provider = DocumentProviderRegistry.getDefault().getDocumentProvider(input);
-    IAnnotationModel model = provider.getAnnotationModel(input);
+    if (editorPart == null) {
+      return null;
+    }
 
-    return model;
+    ITextEditor textEditor = EditorAPI.getTextEditor(editorPart);
+    if (textEditor != null) {
+      IDocumentProvider editorProvider = textEditor.getDocumentProvider();
+      if (editorProvider != null) {
+        IAnnotationModel model = editorProvider.getAnnotationModel(textEditor.getEditorInput());
+        if (model != null) {
+          return model;
+        }
+      }
+    }
+
+    IEditorInput input = editorPart.getEditorInput();
+    if (input == null) {
+      return null;
+    }
+    IDocumentProvider provider = DocumentProviderRegistry.getDefault().getDocumentProvider(input);
+    return provider != null ? provider.getAnnotationModel(input) : null;
   }
 }

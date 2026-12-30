@@ -17,7 +17,7 @@ public class ChatLineSeparator extends SimpleRoundedComposite {
   protected String username;
 
   public ChatLineSeparator(Composite parent, String username, Color color, Date date) {
-    super(parent, SWT.SEPARATOR | SWT.BORDER);
+    super(parent, SWT.SEPARATOR);
     this.setBackground(color);
     this.username = username;
 

@@ -5,6 +5,12 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.project.ProjectManager;
 import com.intellij.openapi.project.ProjectManagerListener;
 import com.intellij.util.messages.MessageBusConnection;
+import com.intellij.openapi.vfs.VirtualFile;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import org.jetbrains.annotations.NotNull;
 import saros.filesystem.IReferencePoint;
 import saros.intellij.filesystem.IntellijReferencePoint;
@@ -14,18 +20,36 @@ import saros.session.ISarosSessionManager;
 import saros.session.SessionEndReason;
 
 /**
- * Ends the current session when a project containing shared reference points is closed and disables
- * the activity execution for resources of the closed project. This is done to avoid calls on
- * disposed project objects.
- *
- * <p>The handler is enabled by default after instantiation.
+ * Ends the current session when a project containing shared reference points is closed, unless the
+ * reference point is currently transitioning to another project window or is already open in
+ * another project (in which case it is rebound cleanly without stopping the session).
  */
 public class ProjectClosedHandler implements Disposable {
+
+  private static final Set<Path> TRANSITIONING_PATHS = ConcurrentHashMap.newKeySet();
 
   private final ISarosSessionManager sarosSessionManager;
   private final ISarosSession sarosSession;
 
   private final MessageBusConnection messageBusConnection;
+
+  public static void beginProjectTransition(@NotNull Path path) {
+    TRANSITIONING_PATHS.add(path.toAbsolutePath().normalize());
+  }
+
+  public static void endProjectTransition(@NotNull Path path) {
+    TRANSITIONING_PATHS.remove(path.toAbsolutePath().normalize());
+  }
+
+  static boolean isTransitioning(@NotNull Path path) {
+    Path normalized = path.toAbsolutePath().normalize();
+    for (Path transitioning : TRANSITIONING_PATHS) {
+      if (normalized.startsWith(transitioning) || transitioning.startsWith(normalized)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   @SuppressWarnings("FieldCanBeLocal")
   private final ProjectManagerListener projectManagerListener =
@@ -37,11 +61,32 @@ public class ProjectClosedHandler implements Disposable {
           for (IReferencePoint referencePoint : sarosSession.getReferencePoints()) {
             IntellijReferencePoint intellijReferencePoint = (IntellijReferencePoint) referencePoint;
 
-            if (intellijReferencePoint.getProject().equals(project)) {
-              sarosSession.setActivityExecution(intellijReferencePoint, false);
-
-              closedProjectContainedSharedResources = true;
+            if (!intellijReferencePoint.getProject().equals(project)) {
+              continue;
             }
+
+            VirtualFile refVf = intellijReferencePoint.getVirtualFile();
+            if (refVf == null) {
+              continue;
+            }
+            Path refPath;
+            try {
+              refPath = Paths.get(refVf.getPath()).toAbsolutePath().normalize();
+            } catch (InvalidPathException ignored) {
+              continue;
+            }
+            if (isTransitioning(refPath)) {
+              continue;
+            }
+
+            Project replacement = findOtherProjectContaining(project, refPath);
+            if (replacement != null) {
+              intellijReferencePoint.rebindProject(replacement);
+              continue;
+            }
+
+            sarosSession.setActivityExecution(intellijReferencePoint, false);
+            closedProjectContainedSharedResources = true;
           }
 
           if (!closedProjectContainedSharedResources) {
@@ -61,15 +106,29 @@ public class ProjectClosedHandler implements Disposable {
         }
       };
 
-  /**
-   * Instantiates the <code>ProjectClosedHandler</code>. Registers the held <code>
-   * ProjectManagerListener</code> with the application <code>MessageBus</code>.
-   *
-   * @param sarosSessionManager the <code>SarosSessionManager</code> instance
-   * @param sarosSession the current <code>SarosSession</code>
-   * @see MessageBusConnection
-   * @see ProjectManagerListener
-   */
+  private static Project findOtherProjectContaining(
+      @NotNull Project closingProject, @NotNull Path refPath) {
+    for (Project candidate : ProjectManager.getInstance().getOpenProjects()) {
+      if (candidate.equals(closingProject) || candidate.isDisposed()) {
+        continue;
+      }
+      String basePath = candidate.getBasePath();
+      if (basePath == null) {
+        continue;
+      }
+      Path candidateBase;
+      try {
+        candidateBase = Paths.get(basePath).toAbsolutePath().normalize();
+      } catch (InvalidPathException ignored) {
+        continue;
+      }
+      if (refPath.startsWith(candidateBase) || candidateBase.startsWith(refPath)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   public ProjectClosedHandler(
       ISarosSessionManager sarosSessionManager, ISarosSession sarosSession) {
 
@@ -80,7 +139,6 @@ public class ProjectClosedHandler implements Disposable {
     messageBusConnection.subscribe(ProjectManager.TOPIC, projectManagerListener);
   }
 
-  /** Disconnects from the message bus when the plugin context is disposed. */
   @Override
   public void dispose() {
     messageBusConnection.disconnect();

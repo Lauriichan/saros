@@ -9,6 +9,7 @@ import org.apache.log4j.Logger;
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IResource;
 import org.eclipse.core.runtime.CoreException;
+import org.eclipse.core.runtime.IAdaptable;
 import org.eclipse.jface.action.IAction;
 import org.eclipse.jface.text.BadLocationException;
 import org.eclipse.jface.text.IDocument;
@@ -34,6 +35,7 @@ import org.eclipse.ui.PartInitException;
 import org.eclipse.ui.PlatformUI;
 import org.eclipse.ui.ide.IDE;
 import org.eclipse.ui.ide.ResourceUtil;
+import org.eclipse.ui.part.MultiPageEditorPart;
 import org.eclipse.ui.texteditor.DocumentProviderRegistry;
 import org.eclipse.ui.texteditor.IDocumentProvider;
 import org.eclipse.ui.texteditor.IEditorStatusLine;
@@ -285,11 +287,11 @@ public class EditorAPI {
    *     numbers or in-lin offsets could not be calculated
    */
   public static TextSelection getSelection(IEditorPart editorPart) {
-    if (!(editorPart instanceof ITextEditor)) {
+    ITextEditor textEditor = getTextEditor(editorPart);
+    if (textEditor == null) {
       return TextSelection.EMPTY_SELECTION;
     }
 
-    ITextEditor textEditor = (ITextEditor) editorPart;
     ISelectionProvider selectionProvider = textEditor.getSelectionProvider();
 
     if (selectionProvider == null) {
@@ -302,13 +304,18 @@ public class EditorAPI {
       return TextSelection.EMPTY_SELECTION;
     }
 
-    IDocument document = documentProvider.getDocument(editorPart.getEditorInput());
+    IDocument document = documentProvider.getDocument(textEditor.getEditorInput());
 
     if (document == null) {
       return TextSelection.EMPTY_SELECTION;
     }
 
-    ITextSelection textSelection = (ITextSelection) selectionProvider.getSelection();
+    Object rawSelection = selectionProvider.getSelection();
+    if (!(rawSelection instanceof ITextSelection)) {
+      return TextSelection.EMPTY_SELECTION;
+    }
+
+    ITextSelection textSelection = (ITextSelection) rawSelection;
     int offset = textSelection.getOffset();
     int length = textSelection.getLength();
 
@@ -536,11 +543,10 @@ public class EditorAPI {
       throw new IllegalArgumentException("The given text selection must not be empty");
     }
 
-    if (!(editorPart instanceof ITextEditor)) {
+    ITextEditor textEditor = getTextEditor(editorPart);
+    if (textEditor == null) {
       return org.eclipse.jface.text.TextSelection.emptySelection();
     }
-
-    ITextEditor textEditor = (ITextEditor) editorPart;
 
     IDocumentProvider documentProvider = textEditor.getDocumentProvider();
 
@@ -651,6 +657,60 @@ public class EditorAPI {
   }
 
   /**
+   * Resolves the underlying {@link ITextEditor} for an {@link IEditorPart}, unwrapping {@link
+   * MultiPageEditorPart}s (such as m2e's {@code MavenPomEditor}, PDE's manifest editor, etc.).
+   *
+   * @param editorPart the editor part to unwrap
+   * @return the underlying {@link ITextEditor} or {@code null} if none exists
+   */
+  public static ITextEditor getTextEditor(IEditorPart editorPart) {
+    if (editorPart == null) {
+      return null;
+    }
+
+    if (editorPart instanceof ITextEditor) {
+      return (ITextEditor) editorPart;
+    }
+
+    ITextEditor adapted = editorPart.getAdapter(ITextEditor.class);
+    if (adapted != null) {
+      return adapted;
+    }
+
+    if (editorPart instanceof MultiPageEditorPart) {
+      MultiPageEditorPart multiPageEditor = (MultiPageEditorPart) editorPart;
+      Object selectedPage = multiPageEditor.getSelectedPage();
+      if (selectedPage instanceof ITextEditor) {
+        return (ITextEditor) selectedPage;
+      }
+      if (selectedPage instanceof IAdaptable) {
+        ITextEditor selectedAdapted = ((IAdaptable) selectedPage).getAdapter(ITextEditor.class);
+        if (selectedAdapted != null) {
+          return selectedAdapted;
+        }
+      }
+
+      IEditorInput input = multiPageEditor.getEditorInput();
+      if (input != null) {
+        IEditorPart[] nestedEditors = multiPageEditor.findEditors(input);
+        if (nestedEditors != null) {
+          for (IEditorPart nested : nestedEditors) {
+            if (nested instanceof ITextEditor) {
+              return (ITextEditor) nested;
+            }
+            ITextEditor nestedAdapted = nested != null ? nested.getAdapter(ITextEditor.class) : null;
+            if (nestedAdapted != null) {
+              return nestedAdapted;
+            }
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
    * Gets a {@link ITextViewer} instance for the given editor part.
    *
    * @param editorPart for which we want a {@link TextViewer}.
@@ -658,9 +718,23 @@ public class EditorAPI {
    *     editorPart.
    */
   public static ITextViewer getViewer(IEditorPart editorPart) {
+    if (editorPart == null) {
+      return null;
+    }
     Object viewer = editorPart.getAdapter(ITextOperationTarget.class);
+    if (viewer instanceof ITextViewer) {
+      return (ITextViewer) viewer;
+    }
 
-    return (viewer instanceof ITextViewer) ? (ITextViewer) viewer : null;
+    ITextEditor textEditor = getTextEditor(editorPart);
+    if (textEditor != null) {
+      viewer = textEditor.getAdapter(ITextOperationTarget.class);
+      if (viewer instanceof ITextViewer) {
+        return (ITextViewer) viewer;
+      }
+    }
+
+    return null;
   }
 
   /**

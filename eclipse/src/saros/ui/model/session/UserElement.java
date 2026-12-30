@@ -6,13 +6,13 @@ import org.eclipse.jface.viewers.StyledString;
 import org.eclipse.swt.graphics.Image;
 import saros.awareness.AwarenessInformationCollector;
 import saros.editor.EditorManager;
+import saros.editor.annotations.SarosAnnotation;
 import saros.session.User;
 import saros.ui.ImageManager;
 import saros.ui.Messages;
 import saros.ui.model.TreeContentProvider;
 import saros.ui.model.TreeElement;
 import saros.ui.util.SWTBoldStyler;
-import saros.util.CoreUtils;
 
 /**
  * Model element for a session {@link User user}. This element can only be used in conjunction with
@@ -81,7 +81,14 @@ public final class UserElement extends TreeElement {
       text.append(Messages.UserElement_host, StyledString.COUNTER_STYLER);
     }
 
-    text.append(CoreUtils.determineUserDisplayName(user));
+    String displayName = SarosAnnotation.resolveUserDisplayName(user);
+    text.append(displayName);
+    if (!user.isLocal()) {
+      String suffix = SarosAnnotation.resolveDisambiguationSuffix(user.getJID());
+      if (!suffix.isEmpty()) {
+        text.append(" " + suffix, StyledString.QUALIFIER_STYLER);
+      }
+    }
 
     /*
      * Right level
@@ -158,8 +165,8 @@ public final class UserElement extends TreeElement {
 
     if (user2.isHost()) return +1;
 
-    String nickname1 = CoreUtils.determineUserDisplayName(user1);
-    String nickname2 = CoreUtils.determineUserDisplayName(user2);
+    String nickname1 = SarosAnnotation.resolveUserDisplayName(user1);
+    String nickname2 = SarosAnnotation.resolveUserDisplayName(user2);
 
     return nickname1.compareToIgnoreCase(nickname2);
   }

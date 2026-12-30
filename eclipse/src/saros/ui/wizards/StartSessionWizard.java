@@ -1,5 +1,6 @@
 package saros.ui.wizards;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -27,6 +28,7 @@ public class StartSessionWizard extends Wizard {
 
   private final ResourceSelectionWizardPage resourceSelectionWizardPage;
   private final ContactSelectionWizardPage contactSelectionWizardPage;
+  private final List<IContainer> preselectedContainers = new ArrayList<>();
 
   /** @param preselectedResources resources that should be preselected or <code>null</code> */
   public StartSessionWizard(final Collection<IResource> preselectedResources) {
@@ -37,9 +39,27 @@ public class StartSessionWizard extends Wizard {
     setNeedsProgressMonitor(true);
     setHelpAvailable(false);
 
+    if (preselectedResources != null) {
+      for (IResource resource : preselectedResources) {
+        if (resource instanceof IContainer) {
+          preselectedContainers.add((IContainer) resource);
+        } else if (resource != null && resource.getParent() != null) {
+          preselectedContainers.add(resource.getParent());
+        }
+      }
+    }
+
     resourceSelectionWizardPage = new ResourceSelectionWizardPage(preselectedResources);
 
     contactSelectionWizardPage = new ContactSelectionWizardPage(true);
+  }
+
+  @Override
+  public IWizardPage getStartingPage() {
+    if (!preselectedContainers.isEmpty()) {
+      return contactSelectionWizardPage;
+    }
+    return super.getStartingPage();
   }
 
   @Override
@@ -67,6 +87,11 @@ public class StartSessionWizard extends Wizard {
   public boolean performFinish() {
 
     List<IContainer> selectedResources = resourceSelectionWizardPage.getSelectedResources();
+
+    if ((selectedResources == null || selectedResources.isEmpty())
+        && !preselectedContainers.isEmpty()) {
+      selectedResources = new ArrayList<>(preselectedContainers);
+    }
 
     List<JID> selectedContacts = contactSelectionWizardPage.getSelectedContacts();
 

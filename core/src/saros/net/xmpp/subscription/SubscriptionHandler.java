@@ -1,6 +1,9 @@
 package saros.net.xmpp.subscription;
 
 import java.text.MessageFormat;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.apache.log4j.Logger;
 import org.jivesoftware.smack.Connection;
@@ -11,6 +14,7 @@ import org.jivesoftware.smack.filter.PacketTypeFilter;
 import org.jivesoftware.smack.packet.Packet;
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.Presence.Type;
+import org.jivesoftware.smack.packet.RosterPacket;
 import saros.annotations.Component;
 import saros.net.ConnectionState;
 import saros.net.xmpp.IConnectionListener;
@@ -30,6 +34,8 @@ public class SubscriptionHandler {
 
   private final CopyOnWriteArrayList<SubscriptionListener> subscriptionListeners =
       new CopyOnWriteArrayList<SubscriptionListener>();
+
+  private final Set<String> pendingOutgoingSubscriptions = ConcurrentHashMap.newKeySet();
 
   private final IConnectionListener connectionListener =
       new IConnectionListener() {
@@ -66,7 +72,11 @@ public class SubscriptionHandler {
   }
 
   private synchronized void disposeConnection() {
-    if (connection != null) connection.removePacketListener(packetListener);
+    if (connection != null) {
+      connection.removePacketListener(packetListener);
+      connection = null;
+    }
+    pendingOutgoingSubscriptions.clear();
   }
 
   /**
@@ -131,12 +141,19 @@ public class SubscriptionHandler {
 
       case unsubscribed:
         log.debug("contact unsubscribed from us: " + jid);
+        pendingOutgoingSubscriptions.remove(normalizeBareJid(jid));
         notifySubscriptionCanceled(jid);
         break;
 
       case subscribe:
         log.debug("contact requests to subscribe to us: " + jid);
-        notifySubscriptionReceived(jid);
+        if (isReciprocalSubscription(jid)) {
+          log.info("auto-accepting reciprocal subscription request from: " + jid);
+          pendingOutgoingSubscriptions.remove(normalizeBareJid(jid));
+          sendSubscribedPresence(jid);
+        } else {
+          notifySubscriptionReceived(jid);
+        }
         break;
 
       case unsubscribe:
@@ -149,9 +166,20 @@ public class SubscriptionHandler {
     }
   }
 
-  private synchronized boolean requestSubscription(JID jid) {
+  /**
+   * Sends an XMPP subscription request ({@link Type#subscribe}) to the given contact and records it
+   * as a pending outgoing subscription so a reciprocal request is auto-accepted.
+   *
+   * @param jid the {@linkplain JID} of the contact
+   * @return <code>true</code> if the request was sent successfully, <code>false</code> if not
+   *     connected or an error occurred
+   */
+  public synchronized boolean requestSubscription(JID jid) {
+    if (connection == null || connection.getRoster() == null) return false;
+
     boolean success = true;
 
+    pendingOutgoingSubscriptions.add(normalizeBareJid(jid));
     RosterEntry entry = connection.getRoster().getEntry(jid.getBase());
 
     try {
@@ -162,13 +190,40 @@ public class SubscriptionHandler {
 
     } catch (XMPPException e) {
       log.error("adding user to roster failed", e);
+      pendingOutgoingSubscriptions.remove(normalizeBareJid(jid));
       success = false;
     } catch (IllegalStateException e) {
       log.error("cannot add user to roster, not connected to a XMPP server", e);
+      pendingOutgoingSubscriptions.remove(normalizeBareJid(jid));
       success = false;
     }
 
     return success;
+  }
+
+  private synchronized boolean isReciprocalSubscription(JID jid) {
+    if (pendingOutgoingSubscriptions.contains(normalizeBareJid(jid))) {
+      return true;
+    }
+    if (connection == null || connection.getRoster() == null) {
+      return false;
+    }
+    RosterEntry entry = connection.getRoster().getEntry(jid.getBase());
+    return shouldAutoAcceptSubscription(entry);
+  }
+
+  static boolean shouldAutoAcceptSubscription(RosterEntry entry) {
+    if (entry == null) {
+      return false;
+    }
+    RosterPacket.ItemType type = entry.getType();
+    return entry.getStatus() == RosterPacket.ItemStatus.SUBSCRIPTION_PENDING
+        || type == RosterPacket.ItemType.to
+        || type == RosterPacket.ItemType.both;
+  }
+
+  private static String normalizeBareJid(JID jid) {
+    return jid.getBase().toLowerCase(Locale.ROOT);
   }
 
   private boolean sendSubscribedPresence(JID jid) {

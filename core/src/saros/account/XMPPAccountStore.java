@@ -33,6 +33,8 @@ import org.apache.log4j.Logger;
 import saros.annotations.Component;
 import saros.misc.xstream.XStreamFactory;
 import saros.net.xmpp.JID;
+import saros.preferences.IPreferenceStore;
+import saros.preferences.PreferenceConstants;
 
 /**
  * The XMPPAccountStore is responsible for administering XMPP account credentials. All data will
@@ -60,9 +62,31 @@ public final class XMPPAccountStore {
 
   private File accountFile;
   private String secretKey;
+  private IPreferenceStore preferenceStore;
 
   public XMPPAccountStore() {
     setAccountFile(null, null);
+  }
+
+  /**
+   * Configures an optional IDE-local {@link IPreferenceStore} used to persist {@link
+   * PreferenceConstants#DEFAULT_ACCOUNT_JID} independently from the shared {@code config.dat}
+   * account list. Should be called before {@link #setAccountFile(File, String)}.
+   */
+  public synchronized void setPreferenceStore(IPreferenceStore preferenceStore) {
+    this.preferenceStore = preferenceStore;
+  }
+
+  private void persistDefaultAccountPreference() {
+    if (preferenceStore == null) {
+      return;
+    }
+    String key = defaultAccount == null ? "" : formatAccountKey(defaultAccount);
+    preferenceStore.setValue(PreferenceConstants.DEFAULT_ACCOUNT_JID, key);
+  }
+
+  private static String formatAccountKey(XMPPAccount account) {
+    return account.getUsername() + "@" + account.getDomain();
   }
 
   /**
@@ -166,8 +190,24 @@ public final class XMPPAccountStore {
       accounts = new HashSet<>(accountData.configuredAccounts);
       defaultAccount = null;
 
-      if (accountData.activeAccountIndex != -1)
-        defaultAccount = accountData.configuredAccounts.get(accountData.activeAccountIndex);
+      XMPPAccount fileDefault =
+          accountData.activeAccountIndex != -1
+              ? accountData.configuredAccounts.get(accountData.activeAccountIndex)
+              : null;
+
+      if (preferenceStore != null) {
+        String storedDefaultJid =
+            preferenceStore.getString(PreferenceConstants.DEFAULT_ACCOUNT_JID);
+        if (storedDefaultJid != null && !storedDefaultJid.trim().isEmpty()) {
+          defaultAccount = findAccount(storedDefaultJid.trim());
+        } else if (fileDefault != null) {
+          // One-time migration from shared config.dat activeAccountIndex
+          defaultAccount = fileDefault;
+          persistDefaultAccountPreference();
+        }
+      } else {
+        defaultAccount = fileDefault;
+      }
 
     } catch (RuntimeException e) {
       log.error("internal error while loading account data", e);
@@ -322,7 +362,11 @@ public final class XMPPAccountStore {
 
       defaultAccount = account;
 
-      saveAccounts();
+      if (preferenceStore != null) {
+        persistDefaultAccountPreference();
+      } else {
+        saveAccounts();
+      }
     }
 
     notifyActiveAccountListeners();
@@ -337,17 +381,7 @@ public final class XMPPAccountStore {
    */
   @Deprecated
   public void setAccountActive(XMPPAccount account) {
-    synchronized (this) {
-      if (!accounts.contains(account))
-        throw new IllegalArgumentException(
-            "account '" + account + "' is not in the current account store");
-
-      defaultAccount = account;
-
-      saveAccounts();
-    }
-
-    notifyActiveAccountListeners();
+    setDefaultAccount(account);
   }
 
   /**
@@ -358,18 +392,23 @@ public final class XMPPAccountStore {
    * @throws IllegalArgumentException if the account is not found in the store
    */
   public void deleteAccount(final XMPPAccount account) {
+    boolean defaultChanged = false;
     synchronized (this) {
       if (!accounts.remove(account))
         throw new IllegalArgumentException(
             "account '" + account + "' is not in the current account store");
 
-      if (Objects.equals(defaultAccount, account)) defaultAccount = null;
+      if (Objects.equals(defaultAccount, account)) {
+        defaultAccount = null;
+        defaultChanged = true;
+        persistDefaultAccountPreference();
+      }
 
       saveAccounts();
     }
 
     notifyAccountStoreListeners();
-    if (defaultAccount == null) notifyActiveAccountListeners();
+    if (defaultChanged) notifyActiveAccountListeners();
   }
 
   /**
@@ -407,7 +446,10 @@ public final class XMPPAccountStore {
       if (accounts.contains(newAccount))
         throw new IllegalArgumentException("account " + newAccount + " already exists");
 
-      if (accounts.isEmpty()) defaultAccount = newAccount;
+      if (accounts.isEmpty()) {
+        defaultAccount = newAccount;
+        persistDefaultAccountPreference();
+      }
 
       accounts.add(newAccount);
 
@@ -477,6 +519,10 @@ public final class XMPPAccountStore {
       account.setUseTLS(useTLS);
 
       accounts.add(account);
+
+      if (Objects.equals(defaultAccount, account)) {
+        persistDefaultAccountPreference();
+      }
 
       saveAccounts();
     }

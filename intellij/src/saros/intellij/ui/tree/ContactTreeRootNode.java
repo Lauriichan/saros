@@ -17,9 +17,11 @@ import saros.intellij.ui.sounds.Sounds;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.views.SarosMainPanelView;
 import saros.net.xmpp.JID;
+import saros.net.xmpp.contact.ContactStatus;
 import saros.net.xmpp.contact.IContactsUpdate;
 import saros.net.xmpp.contact.XMPPContact;
 import saros.net.xmpp.contact.XMPPContactsService;
+import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
 
 /**
@@ -39,6 +41,7 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
   private final Map<XMPPContact, ContactInfo> hiddenContactsMap = new HashMap<>();
 
   @Inject private XMPPContactsService contactsService;
+  @Inject private Preferences preferences;
 
   private final IContactsUpdate contactsUpdate =
       new IContactsUpdate() {
@@ -101,7 +104,7 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
 
     boolean noContactsToDisplayBefore = visibleContactsMap.isEmpty();
 
-    contactInfo = new ContactInfo(contact);
+    contactInfo = new ContactInfo(contact, preferences, contactsService);
     visibleContactsMap.put(contact, contactInfo);
 
     add(new DefaultMutableTreeNode(contactInfo));
@@ -163,7 +166,7 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
                     return 1;
                   }
 
-                  return c1.title.compareTo(c2.title);
+                  return c1.toString().compareTo(c2.toString());
                 });
   }
 
@@ -249,21 +252,44 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
   static final class ContactInfo extends LeafInfo {
 
     private final XMPPContact xmppContact;
+    private final Preferences preferences;
+    private final XMPPContactsService contactsService;
     private boolean lastKnownOnline;
 
-    private ContactInfo(XMPPContact xmppContact) {
-      super(xmppContact.getDisplayableName());
+    private ContactInfo(
+        XMPPContact xmppContact,
+        Preferences preferences,
+        XMPPContactsService contactsService) {
+      super(formatDisplayName(xmppContact, preferences, contactsService));
       this.xmppContact = xmppContact;
+      this.preferences = preferences;
+      this.contactsService = contactsService;
 
       updateStatusIcon();
+    }
+
+    private static String formatDisplayName(
+        XMPPContact contact, Preferences preferences, XMPPContactsService contactsService) {
+      if (preferences != null) {
+        return preferences.getDisplayName(contact.getBareJid(), contactsService);
+      }
+      return contact.getDisplayableName();
     }
 
     JID getJid() {
       return xmppContact.getBareJid();
     }
 
+    XMPPContact getXmppContact() {
+      return xmppContact;
+    }
+
     public boolean isOnline() {
       return xmppContact.getStatus().isOnline();
+    }
+
+    ContactStatus.Type getStatusType() {
+      return xmppContact.getStatus().getType();
     }
 
     private void updateStatusIcon() {
@@ -277,7 +303,7 @@ public class ContactTreeRootNode extends DefaultMutableTreeNode implements Dispo
 
     @Override
     public String toString() {
-      return title;
+      return formatDisplayName(xmppContact, preferences, contactsService);
     }
   }
 }

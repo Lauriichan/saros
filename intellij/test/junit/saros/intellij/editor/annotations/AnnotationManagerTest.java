@@ -96,6 +96,9 @@ public class AnnotationManagerTest {
     user = EasyMock.createNiceMock(User.class);
     user2 = EasyMock.createNiceMock(User.class);
     editor = EasyMock.createNiceMock(Editor.class);
+    EasyMock.expect(editor.getDocument()).andStubReturn(null);
+    EasyMock.expect(editor.isDisposed()).andStubReturn(false);
+    EasyMock.replay(editor);
 
     selectionTextAttributes = EasyMock.createNiceMock(TextAttributes.class);
     caretTextAttributes = EasyMock.createNiceMock(TextAttributes.class);
@@ -1570,9 +1573,6 @@ public class AnnotationManagerTest {
   @Test
   public void testApplyStoredAnnotations() throws Exception {
     /* setup */
-    EasyMock.expect(editor.isDisposed()).andStubReturn(false);
-    EasyMock.replay(editor);
-
     int start = 94;
     int end = 112;
     List<Pair<Integer, Integer>> expectedSelectionRanges = createSelectionRange(start, end);
@@ -1912,9 +1912,6 @@ public class AnnotationManagerTest {
   @Test
   public void testReloadAnnotations() throws Exception {
     /* setup */
-    EasyMock.expect(editor.isDisposed()).andStubReturn(false);
-    EasyMock.replay(editor);
-
     int start = 94;
     int end = 112;
     List<Pair<Integer, Integer>> expectedSelectionRanges = createSelectionRange(start, end);

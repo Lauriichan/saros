@@ -4,7 +4,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.apache.log4j.Logger;
+import org.eclipse.core.resources.IContainer;
+import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IResource;
+import org.eclipse.core.runtime.IPath;
 import org.eclipse.jface.resource.ImageDescriptor;
 import org.eclipse.jface.viewers.IDecoration;
 import org.eclipse.jface.viewers.ILabelProviderListener;
@@ -69,6 +72,7 @@ public final class SharedResourceDecorator implements ILightweightLabelDecorator
         public void sessionStarted(ISarosSession session) {
           session.addListener(sessionListener);
           SharedResourceDecorator.this.session = session;
+          updateDecoratorsAsync(null);
         }
 
         @Override
@@ -113,13 +117,50 @@ public final class SharedResourceDecorator implements ILightweightLabelDecorator
 
     saros.filesystem.IResource resourceWrapper = getSarosResource(resource);
 
-    if (resourceWrapper == null || !currentSession.isShared(resourceWrapper)) return;
+    if (resourceWrapper != null && currentSession.isShared(resourceWrapper)) {
+      decoration.addOverlay(
+          SharedResourceDecorator.SHARED_RESOURCE_DESCRIPTOR, IDecoration.TOP_LEFT);
 
-    decoration.addOverlay(SharedResourceDecorator.SHARED_RESOURCE_DESCRIPTOR, IDecoration.TOP_LEFT);
-
-    if (resourceWrapper.getType() == Type.REFERENCE_POINT) {
-      decoration.addSuffix(Messages.SharedBaseResourceDecorator_shared);
+      if (resourceWrapper.getType() == Type.REFERENCE_POINT) {
+        decoration.addSuffix(Messages.SharedBaseResourceDecorator_shared);
+      }
+      return;
     }
+
+    if (isNestedUnderSharedReferencePoint(resource, currentSession.getReferencePoints())) {
+      decoration.addOverlay(
+          SharedResourceDecorator.SHARED_RESOURCE_DESCRIPTOR, IDecoration.TOP_LEFT);
+      if (resource instanceof IProject) {
+        decoration.addSuffix(Messages.SharedBaseResourceDecorator_shared);
+      }
+    }
+  }
+
+  /**
+   * Returns {@code true} if {@code resource}'s filesystem location lies underneath any shared
+   * reference point's filesystem location (e.g. a Maven/Gradle multi-module child {@link IProject}
+   * imported alongside its parent project).
+   */
+  static boolean isNestedUnderSharedReferencePoint(
+      IResource resource, Set<IReferencePoint> referencePoints) {
+    if (resource == null || referencePoints == null || referencePoints.isEmpty()) {
+      return false;
+    }
+    IPath resourceLocation = resource.getLocation();
+    if (resourceLocation == null) {
+      return false;
+    }
+    for (IReferencePoint refPoint : referencePoints) {
+      IContainer delegate = ResourceConverter.getDelegate(refPoint);
+      if (delegate == null) {
+        continue;
+      }
+      IPath refLocation = delegate.getLocation();
+      if (refLocation != null && refLocation.isPrefixOf(resourceLocation)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override

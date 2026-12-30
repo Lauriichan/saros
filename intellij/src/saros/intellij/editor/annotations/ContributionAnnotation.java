@@ -2,11 +2,13 @@ package saros.intellij.editor.annotations;
 
 import static saros.intellij.editor.annotations.AnnotationHighlighterLayers.CONTRIBUTION_HIGHLIGHTER_LAYER;
 
+import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.editor.markup.RangeHighlighter;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import java.awt.Color;
+import java.awt.Font;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.log4j.Logger;
@@ -15,6 +17,7 @@ import org.jetbrains.annotations.Nullable;
 import saros.filesystem.IFile;
 import saros.intellij.editor.colorstorage.ColorManager;
 import saros.intellij.editor.colorstorage.ColorManager.ColorKeys;
+import saros.intellij.preferences.IntelliJPreferences;
 import saros.session.User;
 
 /**
@@ -29,6 +32,13 @@ import saros.session.User;
  */
 class ContributionAnnotation extends AbstractEditorAnnotation {
   private static Logger log = Logger.getLogger(ContributionAnnotation.class);
+
+  /**
+   * Empty attributes used for line-break characters so IntelliJ never paints full-width background
+   * stripes across empty right-margin space past the end of text.
+   */
+  private static final TextAttributes INVISIBLE_TRACKER_ATTRIBUTES =
+      new TextAttributes(null, null, null, null, Font.PLAIN);
 
   /**
    * Creates a contribution annotation with the given arguments.
@@ -78,12 +88,15 @@ class ContributionAnnotation extends AbstractEditorAnnotation {
 
       AnnotationRange annotationRange;
       if (editor != null) {
+        TextAttributes effectiveAttributes =
+            resolveEffectiveAttributes(editor, currentStart, currentEnd, contributionTextAttributes);
+
         RangeHighlighter rangeHighlighter =
             addRangeHighlighter(
                 currentStart,
                 currentEnd,
                 editor,
-                contributionTextAttributes,
+                effectiveAttributes,
                 CONTRIBUTION_HIGHLIGHTER_LAYER,
                 file);
 
@@ -125,9 +138,12 @@ class ContributionAnnotation extends AbstractEditorAnnotation {
       int start = annotationRange.getStart();
       int end = annotationRange.getEnd();
 
+      TextAttributes effectiveAttributes =
+          resolveEffectiveAttributes(editor, start, end, textAttributes);
+
       RangeHighlighter rangeHighlighter =
           AbstractEditorAnnotation.addRangeHighlighter(
-              start, end, editor, textAttributes, CONTRIBUTION_HIGHLIGHTER_LAYER, file);
+              start, end, editor, effectiveAttributes, CONTRIBUTION_HIGHLIGHTER_LAYER, file);
 
       if (rangeHighlighter != null) {
         annotationRange.addRangeHighlighter(rangeHighlighter);
@@ -137,6 +153,55 @@ class ContributionAnnotation extends AbstractEditorAnnotation {
             "Could not create range highlighter for range " + annotationRange + " for " + this);
       }
     }
+  }
+
+  private static TextAttributes resolveEffectiveAttributes(
+      @NotNull Editor editor, int start, int end, @NotNull TextAttributes textAttributes) {
+    return resolveEffectiveAttributes(
+        editor, start, end, textAttributes, isShowContributionAnnotations());
+  }
+
+  static TextAttributes resolveEffectiveAttributes(
+      @NotNull Editor editor,
+      int start,
+      int end,
+      @NotNull TextAttributes textAttributes,
+      boolean showContributions) {
+    if (!showContributions || isLineBreakRange(editor, start, end)) {
+      return INVISIBLE_TRACKER_ATTRIBUTES;
+    }
+    return textAttributes;
+  }
+
+  private static boolean isShowContributionAnnotations() {
+    IntelliJPreferences prefs = IntelliJPreferences.getActiveInstance();
+    return prefs == null || prefs.isShowContributionAnnotations();
+  }
+
+  static TextAttributes getInvisibleTrackerAttributes() {
+    return INVISIBLE_TRACKER_ATTRIBUTES;
+  }
+
+  /**
+   * Returns {@code true} if {@code [start, end)} consists solely of line-break characters ({@code
+   * \n} or {@code \r}).
+   */
+  static boolean isLineBreakRange(@NotNull Editor editor, int start, int end) {
+    Document document = editor.getDocument();
+    if (document == null || start < 0 || end > document.getTextLength() || start >= end) {
+      return false;
+    }
+    CharSequence chars = document.getCharsSequence();
+    if (chars == null) {
+      return false;
+    }
+    for (int i = start; i < end; i++) {
+      char c = chars.charAt(i);
+      if (c != '\n' && c != '\r') {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**
@@ -155,6 +220,6 @@ class ContributionAnnotation extends AbstractEditorAnnotation {
 
     Color customColor = ColorManager.getCustomUserColor(user);
     return ColorManager.createSoftHighlightAttributes(
-        editor, baseAttributes, customColor, ColorManager.CONTRIBUTION_BLEND_RATIO);
+        editor, baseAttributes, customColor, ColorManager.getContributionBlendRatio());
   }
 }

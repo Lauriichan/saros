@@ -25,10 +25,11 @@ public class LineSeparatorNormalizationUtil {
 
   /**
    * Normalizes the line endings in the given text by replacing all occurrences of the passed line
-   * separator with Unix line separator.
+   * separator, as well as any remaining Windows ({@code \r\n}) or legacy Mac ({@code \r}) line
+   * endings, with the Unix line separator ({@code \n}).
    *
-   * <p>Does nothing if the given line separator is the Unix line separator or is not contained in
-   * the given text.
+   * <p>This ensures mixed or mismatched line endings (for example, CRLF content read on Windows
+   * when {@code usedLineSeparator} resolves to LF) still normalize consistently.
    *
    * @param text the text to normalize
    * @param usedLineSeparator the line separator used in the given text
@@ -45,11 +46,26 @@ public class LineSeparatorNormalizationUtil {
       throw new IllegalArgumentException("The given line separator must not be empty.");
     }
 
-    if (text.isEmpty() || usedLineSeparator.equals(NORMALIZED_LINE_SEPARATOR)) {
+    if (text.isEmpty()) {
       return text;
     }
 
-    return text.replace(usedLineSeparator, NORMALIZED_LINE_SEPARATOR);
+    String result = text;
+
+    if (!usedLineSeparator.equals(NORMALIZED_LINE_SEPARATOR)
+        && !usedLineSeparator.equals("\r\n")
+        && !usedLineSeparator.equals("\r")) {
+      result = result.replace(usedLineSeparator, NORMALIZED_LINE_SEPARATOR);
+    }
+
+    if (result.indexOf('\r') != -1) {
+      result =
+          result
+              .replace("\r\n", NORMALIZED_LINE_SEPARATOR)
+              .replace("\r", NORMALIZED_LINE_SEPARATOR);
+    }
+
+    return result;
   }
 
   /**

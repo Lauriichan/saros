@@ -1,8 +1,11 @@
 package saros.intellij.ui.views;
 
+import com.intellij.icons.AllIcons;
 import com.intellij.openapi.project.Project;
 import com.intellij.ui.JBColor;
+import com.intellij.util.ui.JBUI;
 import java.awt.FlowLayout;
+import javax.swing.JButton;
 import javax.swing.JToolBar;
 import org.jetbrains.annotations.NotNull;
 import saros.intellij.ui.views.buttons.AddContactButton;
@@ -45,7 +48,17 @@ class SarosToolbar extends JToolBar {
 
   private void addToolbarButtons() {
 
-    add(new ConnectButton(project));
+    ConnectButton connectButton = new ConnectButton(project);
+    add(connectButton);
+
+    JButton dropdownButton = new JButton(AllIcons.General.ArrowDown);
+    dropdownButton.setToolTipText("Switch Account / Manage Accounts");
+    dropdownButton.setFocusable(false);
+    dropdownButton.setBorder(JBUI.Borders.empty(0, 1));
+    dropdownButton.setContentAreaFilled(false);
+    dropdownButton.addActionListener(
+        e -> connectButton.showPopupMenu(dropdownButton, 0, dropdownButton.getHeight()));
+    add(dropdownButton);
 
     add(new AddContactButton(project));
 

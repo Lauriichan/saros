@@ -320,6 +320,7 @@ public final class SarosSession implements ISarosSession {
       if (!timedOutUsers.isEmpty()) {
         activitySequencer.unregisterUser(user);
         participants.remove(jid);
+        user.setInSession(false);
         // FIXME do not throw a runtime exception here
         throw new RuntimeException(
             "could not synchronize user list, following users did not respond: "

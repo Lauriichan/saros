@@ -4,6 +4,7 @@ import java.util.Objects;
 import org.eclipse.jface.viewers.StyledString;
 import org.eclipse.jface.viewers.Viewer;
 import org.eclipse.swt.graphics.Image;
+import saros.editor.annotations.SarosAnnotation;
 import saros.net.xmpp.JID;
 import saros.net.xmpp.contact.ContactStatus;
 import saros.net.xmpp.contact.XMPPContact;
@@ -23,7 +24,14 @@ public class RosterEntryElement extends TreeElement {
 
   @Override
   public StyledString getStyledText() {
-    StyledString styledString = new StyledString(contact.getDisplayableName());
+    StyledString styledString =
+        new StyledString(
+            SarosAnnotation.resolveDisplayName(
+                contact.getBareJid(), contact.getDisplayableName()));
+    String suffix = SarosAnnotation.resolveDisambiguationSuffix(contact.getBareJid());
+    if (!suffix.isEmpty()) {
+      styledString.append(" " + suffix, StyledString.QUALIFIER_STYLER);
+    }
 
     ContactStatus status = contact.getStatus();
     switch (status.getType()) {

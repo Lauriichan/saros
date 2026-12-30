@@ -25,6 +25,7 @@ import java.awt.event.ItemEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseListener;
 import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -396,21 +397,85 @@ class ReferencePointTab {
    * @param project the newly selected project to set the default values and selection for
    * @param proposedRepresentation the proposed local representation suggestion
    */
+  /**
+   * Applies {@code baseDirPath} to this tab in bulk: if {@code <baseDirPath>/<referencePointName>}
+   * already exists on disk, selects "Use existing directory"; otherwise selects "Create new
+   * directory" under {@code baseDirPath}.
+   */
+  void applyBaseDirectory(@NotNull String baseDirPath) {
+    newDirectoryNameTextField.setText(referencePointName);
+    newDirectoryBasePathTextField.setText(baseDirPath);
+    String existing = findExistingDirectoryPath(baseDirPath, referencePointName);
+    if (existing != null) {
+      useExistingDirectoryRadioButton.doClick();
+      existingDirectoryPathTextField.setText(existing);
+    } else {
+      createNewDirectoryRadioButton.doClick();
+    }
+    updateNewDirectoryNameValidityIndicator();
+    updateNewBaseDirectoryValidityIndicator();
+    updateExistingDirectoryValidityIndicator();
+    updateInputValidity();
+  }
+
+  /**
+   * Returns an existing directory matching {@code referencePointName} under {@code baseDirPath} (or
+   * {@code baseDirPath} itself if its folder name matches), or {@code null} if none exists.
+   */
+  @Nullable
+  static String findExistingDirectoryPath(
+      @Nullable String baseDirPath, @NotNull String referencePointName) {
+    if (baseDirPath == null || baseDirPath.isEmpty() || referencePointName.isEmpty()) {
+      return null;
+    }
+    try {
+      Path base = Paths.get(baseDirPath);
+      if (!Files.isDirectory(base)) {
+        return null;
+      }
+      Path fileName = base.getFileName();
+      if (fileName != null && fileName.toString().equals(referencePointName)) {
+        return base.toString();
+      }
+      Path candidate = base.resolve(referencePointName);
+      if (Files.isDirectory(candidate)) {
+        return candidate.toString();
+      }
+    } catch (InvalidPathException ignored) {
+      return null;
+    }
+    return null;
+  }
+
   private void updateFieldsForProjectChange(
       @NotNull Project project, @Nullable String proposedRepresentation) {
 
     newDirectoryNameTextField.setText(referencePointName);
 
     VirtualFile projectBaseDir = ProjectUtil.guessProjectDir(project);
-    if (projectBaseDir != null) {
-      newDirectoryBasePathTextField.setText(projectBaseDir.getPath());
+    String defaultBasePath = com.intellij.ide.impl.ProjectUtil.getBaseDir();
+    if (defaultBasePath == null || defaultBasePath.isEmpty()) {
+      defaultBasePath = projectBaseDir != null ? projectBaseDir.getPath() : null;
+    }
+    if (defaultBasePath != null) {
+      newDirectoryBasePathTextField.setText(defaultBasePath);
     }
 
-    if (proposedRepresentation != null) {
+    String resolvedExisting = proposedRepresentation;
+    if (resolvedExisting == null && projectBaseDir != null) {
+      resolvedExisting = findExistingDirectoryPath(projectBaseDir.getPath(), referencePointName);
+      if (resolvedExisting == null && projectBaseDir.getParent() != null) {
+        resolvedExisting =
+            findExistingDirectoryPath(projectBaseDir.getParent().getPath(), referencePointName);
+      }
+    }
+    if (resolvedExisting == null && defaultBasePath != null) {
+      resolvedExisting = findExistingDirectoryPath(defaultBasePath, referencePointName);
+    }
+
+    if (resolvedExisting != null) {
       useExistingDirectoryRadioButton.doClick();
-
-      existingDirectoryPathTextField.setText(proposedRepresentation);
-
+      existingDirectoryPathTextField.setText(resolvedExisting);
       return;
     }
 
@@ -659,21 +724,13 @@ class ReferencePointTab {
    * @param file the file to check
    * @return whether the given file represents a valid virtual file in the local VFS
    */
+  /** Returns whether {@code file} points to an existing directory on disk. */
+  static boolean isValidDirectory(@Nullable File file) {
+    return file != null && file.isDirectory();
+  }
+
   private boolean representsValidVirtualFile(File file) {
-    Project selectedProject = (Project) projectComboBox.getSelectedItem();
-
-    if (selectedProject == null) {
-      return false;
-    }
-
-    VirtualFile baseFile =
-        FilesystemRunner.runWriteAction(
-            () -> LocalFileSystem.getInstance().findFileByIoFile(file),
-            ModalityState.defaultModalityState());
-
-    return baseFile != null
-        && ProjectAPI.isInProjectContent(selectedProject, baseFile)
-        && !ProjectAPI.isExcluded(selectedProject, baseFile);
+    return isValidDirectory(file);
   }
 
   /**

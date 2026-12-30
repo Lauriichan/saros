@@ -1,17 +1,24 @@
 package saros.ui.model.session;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import org.eclipse.jface.resource.ImageDescriptor;
 import org.eclipse.jface.viewers.StyledString;
 import org.eclipse.jface.viewers.Viewer;
 import org.eclipse.swt.graphics.Image;
+import org.eclipse.swt.widgets.Display;
 import org.eclipse.ui.ISharedImages;
 import org.eclipse.ui.PlatformUI;
+import org.eclipse.ui.model.IWorkbenchAdapter;
 import saros.awareness.AwarenessInformationCollector;
 import saros.editor.EditorManager;
 import saros.editor.remote.EditorState;
 import saros.editor.remote.UserEditorStateManager;
+import saros.filesystem.EclipseFile;
 import saros.filesystem.IFile;
+import saros.filesystem.ResourceConverter;
 import saros.session.User;
 import saros.ui.model.TreeElement;
 
@@ -21,6 +28,9 @@ import saros.ui.model.TreeElement;
  * actions or whatever awareness information migh help to be more productive in a session.
  */
 public class AwarenessInformationTreeElement extends TreeElement {
+
+  private static final Map<ImageDescriptor, Image> IMAGE_CACHE = new HashMap<>();
+  private static Display registeredDisplay;
 
   protected final EditorManager editorManager;
 
@@ -60,17 +70,97 @@ public class AwarenessInformationTreeElement extends TreeElement {
    * Display an appropriate image for this element depending on the awareness information that is
    * currently shown.
    *
-   * <p>At the moment this is only a "file object" icon in case the user has a file opened.
-   *
-   * <p>TODO: set icons properly depending on the state of the user/his actions.
+   * <p>When the user has a shared active file open, resolves the native Eclipse file-type icon
+   * (cached per {@link ImageDescriptor} and disposed with the {@link Display}).
    */
   @Override
   public Image getImage() {
+    if (!PlatformUI.isWorkbenchRunning()) {
+      return null;
+    }
+
+    IFile activeFile = getActiveFile();
+    if (activeFile != null) {
+      Image fileImage = getOrCreateImage(resolveFileImageDescriptor(activeFile));
+      if (fileImage != null) {
+        return fileImage;
+      }
+      return PlatformUI.getWorkbench().getSharedImages().getImage(ISharedImages.IMG_OBJ_FILE);
+    }
 
     return editorManager.getRemoteOpenEditors(user).size() > 0
         ? PlatformUI.getWorkbench().getSharedImages().getImage(ISharedImages.IMG_OBJ_FILE)
         : org.eclipse.jdt.ui.JavaUI.getSharedImages()
             .getImage(org.eclipse.jdt.ui.ISharedImages.IMG_FIELD_DEFAULT);
+  }
+
+  private IFile getActiveFile() {
+    final UserEditorStateManager mgr = editorManager.getUserEditorStateManager();
+    if (mgr == null) return null;
+
+    final EditorState activeEditor = mgr.getState(user).getActiveEditorState();
+    return activeEditor != null ? activeEditor.getFile() : null;
+  }
+
+  private static ImageDescriptor resolveFileImageDescriptor(IFile activeFile) {
+    if (activeFile == null) {
+      return null;
+    }
+    if (activeFile instanceof EclipseFile) {
+      org.eclipse.core.resources.IFile eclipseFile = ResourceConverter.getDelegate(activeFile);
+      if (eclipseFile != null && eclipseFile.exists()) {
+        IWorkbenchAdapter adapter = eclipseFile.getAdapter(IWorkbenchAdapter.class);
+        if (adapter != null) {
+          ImageDescriptor descriptor = adapter.getImageDescriptor(eclipseFile);
+          if (descriptor != null) {
+            return descriptor;
+          }
+        }
+      }
+    }
+    String fileName = activeFile.getName();
+    if (fileName != null && !fileName.isEmpty()) {
+      return PlatformUI.getWorkbench().getEditorRegistry().getImageDescriptor(fileName);
+    }
+    return null;
+  }
+
+  private static Image getOrCreateImage(ImageDescriptor descriptor) {
+    if (descriptor == null) {
+      return null;
+    }
+    Display display = Display.getCurrent();
+    if (display == null || display.isDisposed()) {
+      return null;
+    }
+    synchronized (IMAGE_CACHE) {
+      if (registeredDisplay != display) {
+        disposeCachedImages();
+        registeredDisplay = display;
+        display.disposeExec(AwarenessInformationTreeElement::disposeCachedImages);
+      }
+      Image cached = IMAGE_CACHE.get(descriptor);
+      if (cached != null && !cached.isDisposed()) {
+        return cached;
+      }
+      Image created = descriptor.createImage(false, display);
+      if (created != null) {
+        IMAGE_CACHE.put(descriptor, created);
+      }
+      return created;
+    }
+  }
+
+  private static void disposeCachedImages() {
+    synchronized (IMAGE_CACHE) {
+      for (Image image : IMAGE_CACHE.values()) {
+        if (image != null && !image.isDisposed()) {
+          image.dispose();
+        }
+      }
+      IMAGE_CACHE.clear();
+      registeredDisplay = null;
+    }
   }
 
   public Object getUser() {

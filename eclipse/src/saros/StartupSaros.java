@@ -6,6 +6,7 @@ import org.eclipse.ui.PlatformUI;
 import org.eclipse.ui.intro.IIntroManager;
 import org.eclipse.ui.intro.IIntroPart;
 import saros.account.XMPPAccountStore;
+import saros.editor.AlwaysUseSarosSelectionColorManager;
 import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.ui.util.SWTUtils;
@@ -27,6 +28,8 @@ public class StartupSaros implements IStartup {
 
   @Inject private XMPPAccountStore xmppAccountStore;
 
+  @Inject private AlwaysUseSarosSelectionColorManager selectionColorManager;
+
   public StartupSaros() {
     SarosPluginContext.initComponent(this);
   }
@@ -38,6 +41,10 @@ public class StartupSaros implements IStartup {
 
   @Override
   public void earlyStartup() {
+
+    if (selectionColorManager != null) {
+      selectionColorManager.onWorkbenchReady();
+    }
 
     if (xmppAccountStore.isEmpty()) SWTUtils.runSafeSWTAsync(log, StartupSaros::openSarosView);
 

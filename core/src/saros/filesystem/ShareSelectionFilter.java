@@ -2,12 +2,16 @@ package saros.filesystem;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -45,14 +49,19 @@ public final class ShareSelectionFilter {
   private static final String PREFIX_INCLUDE = "include:";
   private static final String PREFIX_EXCLUDE = "exclude:";
 
+  private static final Set<String> IGNORED_SCAN_DIRS =
+      Set.of(".git", "target", "build", "node_modules", ".gradle", ".idea", ".settings");
+
   private static final Logger log = Logger.getLogger(ShareSelectionFilter.class);
 
   private static final ShareSelectionFilter EMPTY =
-      new ShareSelectionFilter(Collections.emptySet(), Collections.emptySet(), false);
+      new ShareSelectionFilter(
+          Collections.emptySet(), Collections.emptySet(), false, Collections.emptySet());
 
   private final Set<Path> explicitlyIncluded;
   private final Set<Path> explicitlyExcluded;
   private final boolean excludeUnlistedRootFiles;
+  private final Set<Path> excludeUnlistedDirs;
 
   /**
    * Creates a new immutable filter with {@code excludeUnlistedRootFiles = false}.
@@ -61,7 +70,7 @@ public final class ShareSelectionFilter {
    * @param explicitlyExcluded relative paths forced to be excluded (ignored)
    */
   public ShareSelectionFilter(Set<Path> explicitlyIncluded, Set<Path> explicitlyExcluded) {
-    this(explicitlyIncluded, explicitlyExcluded, false);
+    this(explicitlyIncluded, explicitlyExcluded, false, Collections.emptySet());
   }
 
   /**
@@ -76,9 +85,22 @@ public final class ShareSelectionFilter {
       Set<Path> explicitlyIncluded,
       Set<Path> explicitlyExcluded,
       boolean excludeUnlistedRootFiles) {
+    this(explicitlyIncluded, explicitlyExcluded, excludeUnlistedRootFiles, Collections.emptySet());
+  }
+
+  /**
+   * Creates a new immutable filter supporting both root-level and nested subdirectory allowlist
+   * enforcement (from nested {@code .sarosignore} files).
+   */
+  public ShareSelectionFilter(
+      Set<Path> explicitlyIncluded,
+      Set<Path> explicitlyExcluded,
+      boolean excludeUnlistedRootFiles,
+      Set<Path> excludeUnlistedDirs) {
     this.explicitlyIncluded = normalizeSet(explicitlyIncluded);
     this.explicitlyExcluded = normalizeSet(explicitlyExcluded);
     this.excludeUnlistedRootFiles = excludeUnlistedRootFiles;
+    this.excludeUnlistedDirs = normalizeSet(excludeUnlistedDirs);
   }
 
   /** Returns an empty filter that always delegates to {@code defaultIgnored}. */
@@ -105,50 +127,149 @@ public final class ShareSelectionFilter {
   }
 
   /**
-   * Loads a {@link ShareSelectionFilter} from {@code <referencePointDir>/.sarosignore}, or returns
-   * {@code null} if the directory/file does not exist or cannot be read.
+   * Loads and merges {@code .sarosignore} files from {@code referencePointDir} and any nested
+   * subdirectories (skipping {@code .git}, {@code target}, {@code build}, {@code node_modules},
+   * {@code .gradle}, {@code .idea}, {@code .settings}, and symlinks). Files are applied in
+   * depth-ascending order (root first) so deeper {@code .sarosignore} rules override shallower
+   * ones. Returns {@code null} if no {@code .sarosignore} file exists or none can be read.
    */
   public static ShareSelectionFilter load(Path referencePointDir) {
-    if (referencePointDir == null) {
+    if (referencePointDir == null || !Files.isDirectory(referencePointDir)) {
       return null;
     }
 
-    Path configFile = referencePointDir.resolve(CONFIG_FILE_NAME);
-    if (!Files.isRegularFile(configFile)) {
+    Path scanRoot = referencePointDir;
+    if (Files.isSymbolicLink(referencePointDir)) {
+      try {
+        scanRoot = referencePointDir.toRealPath();
+      } catch (IOException e) {
+        log.warn("Could not resolve symlinked directory " + referencePointDir, e);
+        return null;
+      }
+    }
+
+    List<Path> configFiles = findConfigFiles(scanRoot);
+    if (configFiles.isEmpty()) {
       return null;
     }
 
     Set<Path> included = new HashSet<>();
     Set<Path> excluded = new HashSet<>();
+    Set<Path> excludeUnlistedDirs = new HashSet<>();
     boolean excludeUnlistedRoot = false;
+    boolean loadedAny = false;
 
-    try {
-      List<String> lines = Files.readAllLines(configFile, StandardCharsets.UTF_8);
-      for (String rawLine : lines) {
-        String line = rawLine.trim();
-        if (line.isEmpty() || line.startsWith("#")) {
-          continue;
-        }
-        if (line.startsWith(KEY_EXCLUDE_UNLISTED_ROOT_FILES)) {
-          excludeUnlistedRoot =
-              Boolean.parseBoolean(line.substring(KEY_EXCLUDE_UNLISTED_ROOT_FILES.length()).trim());
-        } else if (line.startsWith(PREFIX_INCLUDE)) {
-          String entry = line.substring(PREFIX_INCLUDE.length()).trim();
-          if (!entry.isEmpty()) {
-            included.add(PathUtils.fromPortableString(entry));
+    for (Path configFile : configFiles) {
+      Path subDir = normalizePath(scanRoot.relativize(configFile.getParent()));
+      boolean isRoot = subDir.toString().isEmpty();
+
+      try {
+        List<String> lines = Files.readAllLines(configFile, StandardCharsets.UTF_8);
+        loadedAny = true;
+        for (String rawLine : lines) {
+          String line = rawLine.trim();
+          if (line.isEmpty() || line.startsWith("#")) {
+            continue;
           }
-        } else if (line.startsWith(PREFIX_EXCLUDE)) {
-          String entry = line.substring(PREFIX_EXCLUDE.length()).trim();
-          if (!entry.isEmpty()) {
-            excluded.add(PathUtils.fromPortableString(entry));
+          try {
+            if (line.startsWith(KEY_EXCLUDE_UNLISTED_ROOT_FILES)) {
+              boolean flag =
+                  Boolean.parseBoolean(
+                      line.substring(KEY_EXCLUDE_UNLISTED_ROOT_FILES.length()).trim());
+              if (isRoot) {
+                excludeUnlistedRoot = flag;
+              } else if (flag) {
+                excludeUnlistedDirs.add(subDir);
+              } else {
+                excludeUnlistedDirs.remove(subDir);
+              }
+            } else if (line.startsWith(PREFIX_INCLUDE)) {
+              String entry = line.substring(PREFIX_INCLUDE.length()).trim();
+              if (!entry.isEmpty()) {
+                Path parsed = normalizePath(PathUtils.fromPortableString(entry));
+                Path rebased = isRoot ? parsed : normalizePath(subDir.resolve(parsed));
+                if (!rebased.toString().isEmpty()) {
+                  included.add(rebased);
+                  excluded.remove(rebased);
+                }
+              }
+            } else if (line.startsWith(PREFIX_EXCLUDE)) {
+              String entry = line.substring(PREFIX_EXCLUDE.length()).trim();
+              if (!entry.isEmpty()) {
+                Path parsed = normalizePath(PathUtils.fromPortableString(entry));
+                Path rebased = isRoot ? parsed : normalizePath(subDir.resolve(parsed));
+                if (!rebased.toString().isEmpty()) {
+                  excluded.add(rebased);
+                  included.remove(rebased);
+                }
+              }
+            }
+          } catch (IllegalArgumentException e) {
+            log.warn("Ignoring invalid line in " + configFile + ": " + line + " (" + e.getMessage() + ")");
           }
         }
+      } catch (IOException e) {
+        log.warn("Could not read " + configFile + ": " + e.getMessage(), e);
       }
-      return new ShareSelectionFilter(included, excluded, excludeUnlistedRoot);
-    } catch (IOException | IllegalArgumentException e) {
-      log.warn("Could not read " + configFile + ": " + e.getMessage(), e);
+    }
+
+    if (!loadedAny) {
       return null;
     }
+
+    return new ShareSelectionFilter(included, excluded, excludeUnlistedRoot, excludeUnlistedDirs);
+  }
+
+  private static List<Path> findConfigFiles(Path referencePointDir) {
+    List<Path> found = new ArrayList<>();
+    try {
+      Files.walkFileTree(
+          referencePointDir,
+          new SimpleFileVisitor<Path>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+              if (attrs.isSymbolicLink()) {
+                return FileVisitResult.SKIP_SUBTREE;
+              }
+              if (!dir.equals(referencePointDir)) {
+                Path name = dir.getFileName();
+                if (name != null && IGNORED_SCAN_DIRS.contains(name.toString())) {
+                  return FileVisitResult.SKIP_SUBTREE;
+                }
+              }
+              return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+              if (attrs.isRegularFile()
+                  && !attrs.isSymbolicLink()
+                  && CONFIG_FILE_NAME.equals(file.getFileName().toString())) {
+                found.add(file);
+              }
+              return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException exc) {
+              return FileVisitResult.CONTINUE;
+            }
+          });
+    } catch (IOException e) {
+      log.warn("Could not scan " + referencePointDir + " for " + CONFIG_FILE_NAME, e);
+    }
+
+    found.sort(
+        Comparator.comparingInt(
+                (Path file) -> {
+                  Path relDir = normalizePath(referencePointDir.relativize(file.getParent()));
+                  return relDir.toString().isEmpty() ? 0 : relDir.getNameCount();
+                })
+            .thenComparing(
+                file ->
+                    PathUtils.toPortableString(
+                        normalizePath(referencePointDir.relativize(file.getParent())))));
+    return found;
   }
 
   /**
@@ -237,7 +358,8 @@ public final class ShareSelectionFilter {
       String[] rawLines = content.split("\\r?\\n", -1);
       for (String rawLine : rawLines) {
         String trimmed = rawLine.trim();
-        if (CONFIG_FILE_NAME.equals(trimmed) || ("/" + CONFIG_FILE_NAME).equals(trimmed)) {
+        // Require unanchored ".sarosignore" so Git ignores root AND nested .sarosignore files
+        if (CONFIG_FILE_NAME.equals(trimmed)) {
           return;
         }
       }
@@ -281,11 +403,64 @@ public final class ShareSelectionFilter {
     return excludeUnlistedRootFiles;
   }
 
+  /**
+   * Returns an unmodifiable view of subdirectories whose nested {@code .sarosignore} specified
+   * {@code excludeUnlistedRootFiles=true}.
+   */
+  public Set<Path> getExcludeUnlistedDirs() {
+    return excludeUnlistedDirs;
+  }
+
   /** Returns {@code true} if no explicit includes/excludes and no root-exclusion rule are set. */
   public boolean isEmpty() {
     return explicitlyIncluded.isEmpty()
         && explicitlyExcluded.isEmpty()
-        && !excludeUnlistedRootFiles;
+        && !excludeUnlistedRootFiles
+        && excludeUnlistedDirs.isEmpty();
+  }
+
+  /**
+   * Returns a new filter with {@code relativePath} explicitly included, removing {@code
+   * relativePath} and any of its descendants from the explicit exclusion set.
+   */
+  public ShareSelectionFilter withIncluded(Path relativePath) {
+    if (relativePath == null) {
+      return this;
+    }
+
+    Path normalized = normalizePath(relativePath);
+    if (normalized.toString().isEmpty()) {
+      return this;
+    }
+
+    Set<Path> included = new HashSet<>(explicitlyIncluded);
+    Set<Path> excluded = new HashSet<>(explicitlyExcluded);
+    included.add(normalized);
+    excluded.removeIf(p -> p.startsWith(normalized));
+    return new ShareSelectionFilter(
+        included, excluded, excludeUnlistedRootFiles, excludeUnlistedDirs);
+  }
+
+  /**
+   * Returns a new filter with {@code relativePath} explicitly excluded, removing {@code
+   * relativePath} and any of its descendants from the explicit inclusion set.
+   */
+  public ShareSelectionFilter withExcluded(Path relativePath) {
+    if (relativePath == null) {
+      return this;
+    }
+
+    Path normalized = normalizePath(relativePath);
+    if (normalized.toString().isEmpty()) {
+      return this;
+    }
+
+    Set<Path> included = new HashSet<>(explicitlyIncluded);
+    Set<Path> excluded = new HashSet<>(explicitlyExcluded);
+    excluded.add(normalized);
+    included.removeIf(p -> p.startsWith(normalized));
+    return new ShareSelectionFilter(
+        included, excluded, excludeUnlistedRootFiles, excludeUnlistedDirs);
   }
 
   /**
@@ -327,6 +502,9 @@ public final class ShareSelectionFilter {
     Path parent = normalized.getParent();
     while (parent != null) {
       if (explicitlyExcluded.contains(parent)) {
+        return !hasIncludedDescendant(normalized);
+      }
+      if (excludeUnlistedDirs.contains(parent)) {
         return !hasIncludedDescendant(normalized);
       }
       if (explicitlyIncluded.contains(parent)) {
@@ -386,12 +564,14 @@ public final class ShareSelectionFilter {
     ShareSelectionFilter other = (ShareSelectionFilter) obj;
     return excludeUnlistedRootFiles == other.excludeUnlistedRootFiles
         && Objects.equals(explicitlyIncluded, other.explicitlyIncluded)
-        && Objects.equals(explicitlyExcluded, other.explicitlyExcluded);
+        && Objects.equals(explicitlyExcluded, other.explicitlyExcluded)
+        && Objects.equals(excludeUnlistedDirs, other.excludeUnlistedDirs);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(explicitlyIncluded, explicitlyExcluded, excludeUnlistedRootFiles);
+    return Objects.hash(
+        explicitlyIncluded, explicitlyExcluded, excludeUnlistedRootFiles, excludeUnlistedDirs);
   }
 
   @Override
@@ -402,6 +582,8 @@ public final class ShareSelectionFilter {
         + explicitlyExcluded
         + ", excludeUnlistedRootFiles="
         + excludeUnlistedRootFiles
+        + ", excludeUnlistedDirs="
+        + excludeUnlistedDirs
         + "]";
   }
 }

@@ -2,9 +2,14 @@ package saros.intellij.eventhandler.colorscheme;
 
 import com.intellij.openapi.editor.colors.EditorColorsListener;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
+import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.project.Project;
 import com.intellij.util.messages.MessageBusConnection;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+import saros.editor.IEditorManager;
+import saros.intellij.IntellijApplicationLifecycle;
+import saros.intellij.editor.EditorManager;
 import saros.intellij.editor.annotations.AnnotationManager;
 import saros.intellij.eventhandler.IProjectEventHandler;
 
@@ -20,7 +25,7 @@ public class AnnotationReloader implements IProjectEventHandler {
   private boolean enabled;
   private boolean disposed;
 
-  private final EditorColorsListener editorColorsListener = scheme -> reloadAnnotations();
+  private final EditorColorsListener editorColorsListener = this::reloadAnnotations;
 
   public AnnotationReloader(Project project, AnnotationManager annotationManager) {
     this.project = project;
@@ -35,8 +40,19 @@ public class AnnotationReloader implements IProjectEventHandler {
    *
    * @see AnnotationManager#reloadAnnotations()
    */
-  private void reloadAnnotations() {
+  private void reloadAnnotations(@Nullable EditorColorsScheme scheme) {
     annotationManager.reloadAnnotations();
+    try {
+      IEditorManager editorManager =
+          IntellijApplicationLifecycle.getInstance()
+              .getSarosContext()
+              .getComponent(IEditorManager.class);
+      if (editorManager instanceof EditorManager) {
+        ((EditorManager) editorManager).refreshLocalSelectionColors(scheme);
+      }
+    } catch (RuntimeException ignored) {
+      // Ignore if context is unavailable during shutdown
+    }
   }
 
   @NotNull

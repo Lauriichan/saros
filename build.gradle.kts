@@ -279,12 +279,12 @@ tasks {
         dependsOn(
                 ":saros.core:test",
                 ":saros.lsp:test",
-                ":saros.lsp:jar"
+                ":saros.lsp:shadowJar"
         )
         group = "Build"
         description = "Builds and tests all modules required by the Saros Language Server"
 
-        from(project(":saros.lsp").tasks.named("jar"))
+        from(project(":saros.lsp").tasks.named("shadowJar"))
         into("build/distribution/lsp")
     }
 

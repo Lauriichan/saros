@@ -246,4 +246,196 @@ public class ShareSelectionFilterTest {
       Files.deleteIfExists(tempDir);
     }
   }
+
+  @Test
+  public void testWithIncludedAndWithExcludedDynamicUpdates() throws IOException {
+    // 1. Include a root file when excludeUnlistedRootFiles == true
+    ShareSelectionFilter rootFiltered =
+        new ShareSelectionFilter(
+            Collections.singleton(Paths.get("src")),
+            Collections.singleton(Paths.get("README.md")),
+            true);
+    assertTrue(rootFiltered.apply(Paths.get("notes.txt"), false));
+    ShareSelectionFilter withNotes = rootFiltered.withIncluded(Paths.get("notes.txt"));
+    assertFalse(withNotes.apply(Paths.get("notes.txt"), false));
+    assertTrue(withNotes.apply(Paths.get("other-root.txt"), false));
+
+    // 2. Include a file inside an excluded subfolder -> parent becomes traversable, sibling stays excluded
+    ShareSelectionFilter withSubExcluded =
+        new ShareSelectionFilter(
+            Collections.emptySet(),
+            new HashSet<>(Arrays.asList(Paths.get("gradle"), Paths.get("gradle/old.txt"))),
+            true);
+    ShareSelectionFilter withKeep = withSubExcluded.withIncluded(Paths.get("gradle/keep.txt"));
+    assertFalse(withKeep.apply(Paths.get("gradle"), false));
+    assertFalse(withKeep.apply(Paths.get("gradle/keep.txt"), false));
+    assertTrue(withKeep.apply(Paths.get("gradle/other.txt"), false));
+    assertTrue(withKeep.apply(Paths.get("gradle/old.txt"), false));
+
+    // 3. Include an excluded folder -> un-excludes folder and its descendants (not similarly prefixed dirs)
+    ShareSelectionFilter withGradleExt =
+        new ShareSelectionFilter(
+            Collections.emptySet(),
+            new HashSet<>(
+                Arrays.asList(
+                    Paths.get("gradle"),
+                    Paths.get("gradle/old.txt"),
+                    Paths.get("gradle-ext/skip.txt"))),
+            false);
+    ShareSelectionFilter withGradle = withGradleExt.withIncluded(Paths.get("gradle"));
+    assertFalse(withGradle.apply(Paths.get("gradle"), false));
+    assertFalse(withGradle.apply(Paths.get("gradle/old.txt"), false));
+    assertTrue(withGradle.apply(Paths.get("gradle-ext/skip.txt"), false));
+
+    // 4. Exclude an included folder -> removes folder and descendant inclusions
+    ShareSelectionFilter withNestedIncluded =
+        new ShareSelectionFilter(
+            new HashSet<>(
+                Arrays.asList(
+                    Paths.get("src"),
+                    Paths.get("src/main/App.java"),
+                    Paths.get("src-gen/Gen.java"))),
+            Collections.emptySet(),
+            true);
+    ShareSelectionFilter withSrcExcluded = withNestedIncluded.withExcluded(Paths.get("src"));
+    assertTrue(withSrcExcluded.apply(Paths.get("src"), false));
+    assertTrue(withSrcExcluded.apply(Paths.get("src/main/App.java"), false));
+    assertFalse(withSrcExcluded.apply(Paths.get("src-gen/Gen.java"), false));
+
+    // 5. Registry includeResource / excludeResource loads from and saves to .sarosignore
+    Path tempDir = Files.createTempDirectory("sarosignore-dynamic");
+    mockRefPoint = EasyMock.createMock(IReferencePoint.class);
+    EasyMock.replay(mockRefPoint);
+    try {
+      ShareSelectionFilter.save(tempDir, rootFiltered);
+      ShareSelectionFilter updated =
+          ShareSelectionRegistry.includeResource(mockRefPoint, tempDir, Paths.get("README.md"));
+      assertFalse(updated.apply(Paths.get("README.md"), false));
+      assertEquals(updated, ShareSelectionFilter.load(tempDir));
+
+      ShareSelectionFilter excludedAgain =
+          ShareSelectionRegistry.excludeResource(mockRefPoint, tempDir, Paths.get("src"));
+      assertTrue(excludedAgain.apply(Paths.get("src"), false));
+      assertEquals(excludedAgain, ShareSelectionRegistry.getFilter(mockRefPoint));
+      assertEquals(excludedAgain, ShareSelectionFilter.load(tempDir));
+    } finally {
+      Files.deleteIfExists(tempDir.resolve(GitIgnoreMatcher.GITIGNORE_FILE_NAME));
+      Files.deleteIfExists(tempDir.resolve(ShareSelectionFilter.CONFIG_FILE_NAME));
+      Files.deleteIfExists(tempDir);
+    }
+  }
+
+  @Test
+  public void testNestedSarosIgnoreWithoutAndWithRoot() throws IOException {
+    Path tempDir = Files.createTempDirectory("sarosignore-nested");
+    Path sub = tempDir.resolve("sub");
+    Path deep = sub.resolve("deep");
+    Path ignoredBuild = tempDir.resolve("build");
+    try {
+      Files.createDirectories(deep);
+      Files.createDirectories(ignoredBuild);
+      // Ignored scan dirs like build/ must be skipped
+      Files.writeString(
+          ignoredBuild.resolve(ShareSelectionFilter.CONFIG_FILE_NAME),
+          "exclude:should-skip.txt\n",
+          java.nio.charset.StandardCharsets.UTF_8);
+
+      // 1. Nested .sarosignore alone (no root .sarosignore)
+      Files.writeString(
+          sub.resolve(ShareSelectionFilter.CONFIG_FILE_NAME),
+          "excludeUnlistedRootFiles=true\ninclude:keep.txt\ninclude:deep\nexclude:secret.txt\n",
+          java.nio.charset.StandardCharsets.UTF_8);
+
+      ShareSelectionFilter nestedOnly = ShareSelectionFilter.load(tempDir);
+      assertEquals(Collections.singleton(Paths.get("sub")), nestedOnly.getExcludeUnlistedDirs());
+      assertFalse(nestedOnly.isEmpty());
+      assertTrue(nestedOnly.apply(Paths.get("sub/.sarosignore"), false));
+      assertFalse(nestedOnly.apply(Paths.get("sub"), false));
+      assertFalse(nestedOnly.apply(Paths.get("sub/keep.txt"), false));
+      assertFalse(nestedOnly.apply(Paths.get("sub/deep/App.java"), false));
+      assertTrue(nestedOnly.apply(Paths.get("sub/secret.txt"), false));
+      assertTrue(nestedOnly.apply(Paths.get("sub/unlisted.txt"), false));
+      assertFalse(nestedOnly.apply(Paths.get("other/file.txt"), false));
+      assertFalse(nestedOnly.apply(Paths.get("build/should-skip.txt"), false));
+
+      // 2. Root + deeper nested override (deeper wins over shallower)
+      Files.writeString(
+          tempDir.resolve(ShareSelectionFilter.CONFIG_FILE_NAME),
+          "excludeUnlistedRootFiles=false\nexclude:sub/keep.txt\ninclude:sub/deep/blocked.txt\n",
+          java.nio.charset.StandardCharsets.UTF_8);
+      Files.writeString(
+          deep.resolve(ShareSelectionFilter.CONFIG_FILE_NAME),
+          "exclude:blocked.txt\ninclude:override.txt\n",
+          java.nio.charset.StandardCharsets.UTF_8);
+
+      ShareSelectionFilter merged = ShareSelectionFilter.load(tempDir);
+      assertTrue(merged.apply(Paths.get("sub/deep/.sarosignore"), false));
+      assertFalse(merged.apply(Paths.get("sub/keep.txt"), false));
+      assertTrue(merged.apply(Paths.get("sub/deep/blocked.txt"), false));
+      assertFalse(merged.apply(Paths.get("sub/deep/override.txt"), false));
+      assertTrue(merged.apply(Paths.get("sub/unlisted.txt"), false));
+    } finally {
+      Files.deleteIfExists(deep.resolve(ShareSelectionFilter.CONFIG_FILE_NAME));
+      Files.deleteIfExists(sub.resolve(ShareSelectionFilter.CONFIG_FILE_NAME));
+      Files.deleteIfExists(ignoredBuild.resolve(ShareSelectionFilter.CONFIG_FILE_NAME));
+      Files.deleteIfExists(tempDir.resolve(ShareSelectionFilter.CONFIG_FILE_NAME));
+      Files.deleteIfExists(deep);
+      Files.deleteIfExists(sub);
+      Files.deleteIfExists(ignoredBuild);
+      Files.deleteIfExists(tempDir);
+    }
+  }
+
+  @Test
+  public void testSaveAddsUnanchoredSarosIgnoreEvenIfRootAnchoredPresent() throws IOException {
+    Path tempDir = Files.createTempDirectory("sarosignore-anchored");
+    Path gitignore = tempDir.resolve(GitIgnoreMatcher.GITIGNORE_FILE_NAME);
+    try {
+      Files.writeString(gitignore, "/.sarosignore\n", java.nio.charset.StandardCharsets.UTF_8);
+      ShareSelectionFilter.save(tempDir, ShareSelectionFilter.empty());
+      assertEquals(
+          "/.sarosignore\n.sarosignore\n",
+          Files.readString(gitignore, java.nio.charset.StandardCharsets.UTF_8));
+    } finally {
+      Files.deleteIfExists(gitignore);
+      Files.deleteIfExists(tempDir.resolve(ShareSelectionFilter.CONFIG_FILE_NAME));
+      Files.deleteIfExists(tempDir);
+    }
+  }
+
+  @Test
+  public void testLoadSkipsMalformedLineAndHandlesSymlinkedRoot() throws IOException {
+    Path tempDir = Files.createTempDirectory("sarosignore-malformed");
+    Path linkDir = tempDir.resolveSibling(tempDir.getFileName() + "-link");
+    boolean linkCreated = false;
+    try {
+      Files.writeString(
+          tempDir.resolve(ShareSelectionFilter.CONFIG_FILE_NAME),
+          "exclude:../escape.txt\nexclude:secret.txt\n",
+          java.nio.charset.StandardCharsets.UTF_8);
+
+      ShareSelectionFilter loaded = ShareSelectionFilter.load(tempDir);
+      assertTrue(loaded.apply(Paths.get("secret.txt"), false));
+      assertFalse(loaded.apply(Paths.get("keep.txt"), false));
+
+      try {
+        Files.createSymbolicLink(linkDir, tempDir);
+        linkCreated = true;
+      } catch (UnsupportedOperationException | IOException ignored) {
+        // Symlinks may be unavailable on some filesystems
+      }
+
+      if (linkCreated) {
+        ShareSelectionFilter viaLink = ShareSelectionFilter.load(linkDir);
+        assertEquals(loaded, viaLink);
+        assertTrue(viaLink.apply(Paths.get("secret.txt"), false));
+      }
+    } finally {
+      if (linkCreated) {
+        Files.deleteIfExists(linkDir);
+      }
+      Files.deleteIfExists(tempDir.resolve(ShareSelectionFilter.CONFIG_FILE_NAME));
+      Files.deleteIfExists(tempDir);
+    }
+  }
 }

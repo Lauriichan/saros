@@ -10,6 +10,7 @@ import org.eclipse.core.runtime.Status;
 import org.eclipse.ui.progress.IProgressConstants;
 import saros.Saros;
 import saros.SarosPluginContext;
+import saros.editor.annotations.SarosAnnotation;
 import saros.net.util.XMPPUtils;
 import saros.net.xmpp.JID;
 import saros.net.xmpp.filetransfer.XMPPFileTransfer;
@@ -40,7 +41,8 @@ public final class OutgoingFileTransferJob extends FileTransferJob {
     try {
       monitor.beginTask(
           "Waiting for "
-              + XMPPUtils.getNickname(null, jid, jid.getBase())
+              + SarosAnnotation.resolveDisplayName(
+                  jid, XMPPUtils.getNickname(null, jid, jid.getBase()))
               + " to accept the file transfer...",
           IProgressMonitor.UNKNOWN);
 

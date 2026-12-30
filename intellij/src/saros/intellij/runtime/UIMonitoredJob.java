@@ -1,40 +1,45 @@
 package saros.intellij.runtime;
 
+import com.intellij.openapi.progress.ProgressIndicator;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.progress.Task;
+import org.jetbrains.annotations.NotNull;
 import saros.core.monitoring.IStatus;
-import saros.intellij.ui.widgets.progress.ProgressFrame;
+import saros.intellij.ui.widgets.progress.ProgressMonitorAdapter;
 import saros.monitoring.IProgressMonitor;
 
-/** Class designed to start long lasting job with progress indicator */
+/** Runs long-lasting background jobs using IntelliJ's native {@link Task.Backgroundable}. */
 public abstract class UIMonitoredJob extends Thread {
 
-  private IProgressMonitor monitor;
+  private final IProgressMonitor monitor;
 
-  /**
-   * Creates a new UIMonitoredJob with the given name monitored by monitor.
-   *
-   * @param name progress window name
-   */
   public UIMonitoredJob(String name, IProgressMonitor monitor) {
     super(name);
-    if (monitor == null) {
-      this.monitor = new ProgressFrame();
-    } else {
-      this.monitor = monitor;
+    this.monitor = monitor;
+    if (this.monitor != null) {
+      this.monitor.setTaskName(name);
     }
-    this.monitor.setTaskName(name);
   }
 
-  /**
-   * Creates job with named progress window
-   *
-   * @param name progress window name
-   */
   public UIMonitoredJob(final String name) {
     this(name, null);
   }
 
   public void schedule() {
-    start();
+    if (monitor != null) {
+      start();
+      return;
+    }
+
+    ProgressManager.getInstance()
+        .run(
+            new Task.Backgroundable(null, getName(), true) {
+              @Override
+              public void run(@NotNull ProgressIndicator indicator) {
+                indicator.setIndeterminate(true);
+                UIMonitoredJob.this.run(new ProgressMonitorAdapter(indicator));
+              }
+            });
   }
 
   @Override
@@ -42,12 +47,5 @@ public abstract class UIMonitoredJob extends Thread {
     run(monitor);
   }
 
-  /**
-   * Implement job business logic here. IProgressMonitor is passed internally. Implementation is
-   * responsible to pass information about progress for progress monitor
-   *
-   * @param monitor
-   * @return
-   */
   protected abstract IStatus run(IProgressMonitor monitor);
 }

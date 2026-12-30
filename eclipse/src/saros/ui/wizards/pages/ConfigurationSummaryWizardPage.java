@@ -1,6 +1,5 @@
 package saros.ui.wizards.pages;
 
-import java.text.MessageFormat;
 import org.apache.log4j.Logger;
 import org.eclipse.jface.wizard.WizardPage;
 import org.eclipse.swt.SWT;
@@ -36,7 +35,6 @@ public class ConfigurationSummaryWizardPage extends WizardPage {
   private SimpleIllustratedComposite jid;
   private SimpleIllustratedComposite autoConnection;
   private SimpleIllustratedComposite uPnPOption;
-  private SimpleIllustratedComposite skypeUsername;
 
   private final EnterXMPPAccountWizardPage accountPage;
   private final ConfigurationSettingsWizardPage configurationPage;
@@ -150,9 +148,6 @@ public class ConfigurationSummaryWizardPage extends WizardPage {
     uPnPOption = new SummaryItemComposite(networkSettingsComposite, SWT.NONE);
     uPnPOption.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
 
-    skypeUsername = new SummaryItemComposite(networkSettingsComposite, SWT.NONE);
-    skypeUsername.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
-
     return rightColumn;
   }
 
@@ -173,9 +168,6 @@ public class ConfigurationSummaryWizardPage extends WizardPage {
     boolean autoConnect = configurationPage.isAutoConnect();
 
     boolean uPnPEnabled = configurationPage.getPortmappingDevice() != null;
-
-    String currentSkypeUsername =
-        configurationPage.isSkypeUsage() ? configurationPage.getSkypeUsername() : ""; // $NON-NLS-1$
 
     if (jid != null) {
       jid.setContent(new IllustratedText(ImageManager.ELCL_SPACER, accountJID.getBase()));
@@ -209,20 +201,6 @@ public class ConfigurationSummaryWizardPage extends WizardPage {
       uPnPOption.setContent(
           new IllustratedText(
               disabledUPnP, saros.ui.Messages.ConfigurationSummaryWizardPage_use_upnp_not));
-    }
-
-    if (!currentSkypeUsername.isEmpty()) {
-      this.skypeUsername.setContent(
-          new IllustratedText(
-              ImageManager.ELCL_CONTACT_SKYPE_CALL,
-              MessageFormat.format(
-                  saros.ui.Messages.ConfigurationSummaryWizardPage_skype_show_username,
-                  currentSkypeUsername)));
-    } else {
-      this.skypeUsername.setContent(
-          new IllustratedText(
-              ImageManager.DLCL_CONTACT_SKYPE_CALL,
-              saros.ui.Messages.ConfigurationSummaryWizardPage_skype_show_username_not));
     }
 
     composite.layout(false, true);

@@ -30,6 +30,10 @@ public class SoundPlayer {
    * @param file the file to play
    */
   public static void playSound(final File file) {
+    if (file == null || !file.isFile() || !file.canRead()) {
+      log.warn("sound file is missing or unreadable: " + file);
+      return;
+    }
 
     final AudioInputStream audioInputStream;
 
@@ -39,7 +43,10 @@ public class SoundPlayer {
       log.warn("unsupported audio file: " + file.getName(), e);
       return;
     } catch (IOException e) {
-      log.error("unable to read audio file:" + file.getName(), e);
+      log.error("unable to read audio file: " + file.getName(), e);
+      return;
+    } catch (Exception e) {
+      log.warn("could not open audio file: " + file.getName(), e);
       return;
     }
 
@@ -63,21 +70,30 @@ public class SoundPlayer {
 
     int read = 0;
     final byte[] buffer = new byte[BUFFER_SIZE];
-
-    audioLine.start();
+    boolean completed = false;
 
     try {
+      audioLine.start();
       while (read != -1) {
         read = audioInputStream.read(buffer, 0, buffer.length);
         if (read >= 0) audioLine.write(buffer, 0, read);
       }
+      completed = true;
     } catch (IOException e) {
       log.error("I/O error while streaming audio file: " + file.getName(), e);
       return;
     } finally {
-      audioLine.drain();
-      audioLine.close();
-      IOUtils.closeQuietly(audioInputStream);
+      try {
+        if (completed) audioLine.drain();
+      } catch (RuntimeException e) {
+        log.warn("could not drain audio line for: " + file.getName(), e);
+      } finally {
+        try {
+          audioLine.close();
+        } finally {
+          IOUtils.closeQuietly(audioInputStream);
+        }
+      }
     }
   }
 }

@@ -96,9 +96,7 @@ public class Messages extends NLS {
   public static String ConfigurationSettingsWizardPage_feedback_descr;
   public static String ConfigurationSettingsWizardPage_label_autoconnect;
   public static String ConfigurationSettingsWizardPage_label_portmapping;
-  public static String ConfigurationSettingsWizardPage_label_skype;
   public static String ConfigurationSettingsWizardPage_left_column_connection;
-  public static String ConfigurationSettingsWizardPage_skype_username;
   public static String ConfigurationSettingsWizardPage_statistic;
   public static String ConfigurationSettingsWizardPage_title;
   public static String ConfigurationSettingsWizardPage_yes_use;
@@ -111,8 +109,6 @@ public class Messages extends NLS {
   public static String ConfigurationSummaryWizardPage_label_success;
   public static String ConfigurationSummaryWizardPage_right_column_your_configuration;
   public static String ConfigurationSummaryWizardPage_share_resources;
-  public static String ConfigurationSummaryWizardPage_skype_show_username;
-  public static String ConfigurationSummaryWizardPage_skype_show_username_not;
   public static String ConfigurationSummaryWizardPage_title;
   public static String ConfigurationSummaryWizardPage_use_upnp;
   public static String ConfigurationSummaryWizardPage_use_upnp_not;
@@ -267,8 +263,6 @@ public class Messages extends NLS {
   public static String ShowDescriptionPage_description;
   public static String ShowDescriptionPage_title;
   public static String ShowDescriptionPage_title2;
-  public static String SkypeAction_title;
-  public static String SkypeAction_tooltip;
   // TODO names for ui.wirzard.pages
   public static String jid_example;
   public static String jid_format_errorMessage;

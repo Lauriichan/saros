@@ -1,12 +1,10 @@
 package saros.intellij.ui.util;
 
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.wm.WindowManager;
-import java.awt.Component;
-import javax.swing.JOptionPane;
+import com.intellij.openapi.ui.Messages;
 import org.apache.log4j.Logger;
 
-/** Dialog message helper that shows Dialogs in the current Thread. */
+/** Dialog message helper using native IntelliJ {@link Messages} dialogs. */
 public class DialogUtils {
   private static final Logger log = Logger.getLogger(DialogUtils.class);
 
@@ -21,15 +19,16 @@ public class DialogUtils {
    * @return <code>true</code>, if OK was chosen, <code>false</code> otherwise
    */
   public static boolean showConfirm(Project project, String title, String msg) {
-
     log.info("Showing confirmation dialog: " + title + " - " + msg);
-
-    Component parentComponent = getProjectComponent(project);
-
     int resp =
-        JOptionPane.showConfirmDialog(parentComponent, msg, title, JOptionPane.OK_CANCEL_OPTION);
-
-    return resp == JOptionPane.OK_OPTION;
+        Messages.showOkCancelDialog(
+            project,
+            msg,
+            title,
+            Messages.getOkButton(),
+            Messages.getCancelButton(),
+            Messages.getQuestionIcon());
+    return resp == Messages.OK;
   }
 
   /**
@@ -41,18 +40,10 @@ public class DialogUtils {
    * @return <code>true</code> if Yes was chosen, <code>false</code> otherwise
    */
   public static boolean showQuestion(Project project, String title, String msg) {
-
     log.info("Showing question dialog: " + title + " - " + msg);
-
-    Component parentComponent = getProjectComponent(project);
-
     int answer =
-        JOptionPane.showConfirmDialog(parentComponent, msg, title, JOptionPane.YES_NO_OPTION);
-
-    return answer == JOptionPane.YES_OPTION;
-  }
-
-  private static Component getProjectComponent(Project project) {
-    return WindowManager.getInstance().getFrame(project);
+        Messages.showYesNoDialog(
+            project, msg, title, Messages.getQuestionIcon());
+    return answer == Messages.YES;
   }
 }

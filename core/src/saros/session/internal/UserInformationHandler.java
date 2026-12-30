@@ -35,7 +35,7 @@ public class UserInformationHandler implements Startable {
 
   private static final Logger log = Logger.getLogger(UserInformationHandler.class.getName());
 
-  private static final long USER_LIST_SYNCHRONIZE_TIMEOUT = 10000L;
+  private static final long USER_LIST_SYNCHRONIZE_TIMEOUT = 30000L;
 
   private final ITransmitter transmitter;
 
@@ -180,7 +180,13 @@ public class UserInformationHandler implements Startable {
 
         if (result == null) continue;
 
-        JID jid = new JID(result.getFrom());
+        String from = result.getFrom();
+        if (from == null || from.isEmpty()) {
+          log.warn("received user list confirmation without sender JID");
+          continue;
+        }
+
+        JID jid = new JID(from);
 
         if (!remove(awaitReply, jid)) {
           log.warn("received user list confirmation from unknown user: " + jid);
@@ -301,7 +307,11 @@ public class UserInformationHandler implements Startable {
         user = new User(userEntry.jid, false, false, preferences);
 
         user.setPermission(userEntry.permission);
-        session.addUser(user);
+        try {
+          session.addUser(user);
+        } catch (RuntimeException e) {
+          log.error("failed to add user " + user + " during user list update", e);
+        }
 
       } else if ((userEntry.flags & UserListEntry.USER_REMOVED) != 0) {
         user = session.getUser(userEntry.jid);
@@ -311,7 +321,11 @@ public class UserInformationHandler implements Startable {
           continue;
         }
 
-        session.removeUser(user);
+        try {
+          session.removeUser(user);
+        } catch (RuntimeException e) {
+          log.error("failed to remove user " + user + " during user list update", e);
+        }
       }
     }
 

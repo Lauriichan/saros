@@ -200,7 +200,7 @@ public class ConsistencyWatchdogServer extends AbstractActivityProducer
     blocked = false;
   }
 
-  private void calculateChecksums() {
+  void calculateChecksums() {
     Set<IFile> localEditors = editorManager.getOpenEditors();
 
     Set<IFile> remoteEditors = userEditorStateManager.getOpenEditors();
@@ -259,6 +259,18 @@ public class ConsistencyWatchdogServer extends AbstractActivityProducer
       checksum.update(null);
 
       return;
+
+    } else if (checksum.getLength() == DocumentChecksum.NOT_AVAILABLE
+        && checksum.getHash() == DocumentChecksum.NOT_AVAILABLE
+        && file.exists()) {
+
+      log.debug(
+          "Marking checksum dirty for "
+              + file
+              + " because the file now exists locally: "
+              + checksum);
+
+      checksum.markDirty();
 
     } else if (!checksum.isDirty()) {
       return;

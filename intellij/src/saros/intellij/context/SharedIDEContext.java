@@ -67,6 +67,11 @@ public class SharedIDEContext implements Disposable {
     preregisteredProject = newPreregisteredProject;
   }
 
+  /** Clears any pre-registered project reference during dynamic plugin unload. */
+  public static void clearPreregisteredProject() {
+    preregisteredProject = null;
+  }
+
   /**
    * Sets the held project object and initializes and starts the application- and project-level
    * event handlers.

@@ -20,6 +20,7 @@ import org.jivesoftware.smack.XMPPException;
 import org.jivesoftware.smack.packet.PacketExtension;
 import org.jivesoftware.smack.packet.Presence;
 import org.jivesoftware.smack.packet.RosterPacket.ItemStatus;
+import org.jivesoftware.smack.packet.RosterPacket.ItemType;
 import org.jivesoftware.smackx.entitycaps.EntityCapsManager;
 import org.jivesoftware.smackx.entitycaps.packet.CapsExtension;
 import saros.exceptions.OperationCanceledException;
@@ -75,6 +76,8 @@ public class XMPPContactsService implements Disposable {
   private final ContactStore contacts = new ContactStore();
   /** Access to current Connection Service. */
   private final XMPPConnectionService connectionService;
+  /** Handler used for sending and receiving XMPP subscription requests. */
+  private final SubscriptionHandler subscriptionHandler;
   /** Only access within contactsExecutor */
   private Roster roster;
 
@@ -130,6 +133,7 @@ public class XMPPContactsService implements Disposable {
   public XMPPContactsService(
       XMPPConnectionService connectionService, SubscriptionHandler subscriptionHandler) {
     this.connectionService = connectionService;
+    this.subscriptionHandler = subscriptionHandler;
     connectionService.addListener(connectionListener);
     subscriptionHandler.addSubscriptionListener(subscriptionListener);
   }
@@ -201,6 +205,7 @@ public class XMPPContactsService implements Disposable {
    * @return Optional with contact if found
    */
   public Optional<XMPPContact> getContact(String jid) {
+    if (jid == null || jid.isEmpty()) return Optional.empty();
     String baseJid = new JID(jid).getBase();
     return Optional.ofNullable(contacts.get(baseJid));
   }
@@ -238,6 +243,31 @@ public class XMPPContactsService implements Disposable {
           } catch (XMPPException e) {
             log.error("Remove of " + contact + " was not possible", e);
           }
+        });
+  }
+
+  /**
+   * Sends a fresh XMPP subscription request for the given roster contact (for example, after a
+   * remote peer removed us and canceled our subscription).
+   *
+   * <p>This method runs asynchronously. If the request is sent successfully, the contact's base
+   * status is set to {@link ContactStatus.Type#SUBSCRIPTION_PENDING} and listeners are notified
+   * with {@link UpdateType#STATUS}.
+   *
+   * @param contact XMPPContact to send a subscription request to
+   */
+  public void requestSubscription(XMPPContact contact) {
+    contactsExecutor.execute(
+        () -> {
+          if (roster == null || contact == null) return;
+
+          if (!subscriptionHandler.requestSubscription(contact.getBareJid())) {
+            log.warn("Failed to send subscription request to " + contact);
+            return;
+          }
+
+          contact.setBaseStatus(ContactStatus.TYPE_SUBSCRIPTION_PENDING);
+          notifyListeners(contact, UpdateType.STATUS);
         });
   }
 
@@ -283,7 +313,7 @@ public class XMPPContactsService implements Disposable {
     contactsExecutor.shutdownNow();
   }
 
-  private void connectionChanged(Connection connection, ConnectionState state) {
+  void connectionChanged(Connection connection, ConnectionState state) {
     if (state == ConnectionState.CONNECTING) {
       roster = connection.getRoster();
       if (roster == null) {
@@ -307,7 +337,7 @@ public class XMPPContactsService implements Disposable {
     }
   }
 
-  private void contactsAdded(Collection<String> addresses) {
+  void contactsAdded(Collection<String> addresses) {
     if (roster == null) return;
 
     for (String address : addresses) {
@@ -339,7 +369,7 @@ public class XMPPContactsService implements Disposable {
     }
   }
 
-  private void contactsUpdated(Collection<String> addresses) {
+  void contactsUpdated(Collection<String> addresses) {
     if (roster == null) return;
 
     for (String address : addresses) {
@@ -355,7 +385,7 @@ public class XMPPContactsService implements Disposable {
         continue;
       }
 
-      if (handlePendingSubscription(contact, entry)) notifyListeners(contact, UpdateType.STATUS);
+      if (handleSubscriptionUpdate(contact, entry)) notifyListeners(contact, UpdateType.STATUS);
 
       if (contacts.setContactGroups(contact, entry.getGroups()))
         notifyListeners(contact, UpdateType.GROUP_MAPPING);
@@ -365,7 +395,7 @@ public class XMPPContactsService implements Disposable {
     }
   }
 
-  private void contactResourceChangedPresence(Presence presence) {
+  void contactResourceChangedPresence(Presence presence) {
     if (roster == null) return;
 
     String address = presence.getFrom();
@@ -383,8 +413,8 @@ public class XMPPContactsService implements Disposable {
     }
   }
 
-  private void contactCanceledSubscription(JID jid) {
-    XMPPContact contact = contacts.get(jid.getRAW());
+  void contactCanceledSubscription(JID jid) {
+    XMPPContact contact = contacts.get(jid.getBase());
     if (contact == null) {
       log.debug("Strange behaviour: no contact found for canceled subscription from " + jid);
       return;
@@ -395,10 +425,19 @@ public class XMPPContactsService implements Disposable {
     notifyListeners(contact, UpdateType.STATUS);
   }
 
-  private boolean handlePendingSubscription(XMPPContact contact, RosterEntry entry) {
-    if (entry.getStatus() == ItemStatus.SUBSCRIPTION_PENDING)
+  private boolean handleSubscriptionUpdate(XMPPContact contact, RosterEntry entry) {
+    if (entry.getStatus() == ItemStatus.SUBSCRIPTION_PENDING) {
       return contact.setBaseStatus(ContactStatus.TYPE_SUBSCRIPTION_PENDING);
-    return false;
+    }
+
+    ItemType type = entry.getType();
+    if (type == ItemType.none || type == ItemType.from) {
+      boolean removedResources = contact.removeResources();
+      boolean statusChanged = contact.setBaseStatus(ContactStatus.TYPE_SUBSCRIPTION_CANCELED);
+      return removedResources || statusChanged;
+    }
+
+    return contact.setSubscribed();
   }
 
   private void handleContactResourceAvailable(XMPPContact contact, JID fullJid, Presence presence) {

@@ -17,7 +17,7 @@ import saros.ui.Messages;
 import saros.ui.model.session.UserElement;
 import saros.ui.util.selection.SelectionUtils;
 import saros.ui.util.selection.retriever.SelectionRetrieverFactory;
-import saros.ui.widgets.chat.ChatRoomsComposite;
+import saros.ui.views.SarosChatView;
 
 public class OpenChatAction extends Action implements Disposable {
 
@@ -25,8 +25,6 @@ public class OpenChatAction extends Action implements Disposable {
 
   @Inject private ConnectionHandler connectionHandler;
   @Inject private SingleUserChatService chatService;
-
-  private ChatRoomsComposite chatRoomsComposite;
 
   private ISelectionListener selectionListener =
       new ISelectionListener() {
@@ -36,10 +34,9 @@ public class OpenChatAction extends Action implements Disposable {
         }
       };
 
-  public OpenChatAction(ChatRoomsComposite chatRoomsComposite) {
+  public OpenChatAction() {
     super(Messages.OpenChatAction_MenuItem);
     SarosPluginContext.initComponent(this);
-    this.chatRoomsComposite = chatRoomsComposite;
 
     setId(ACTION_ID);
     setImageDescriptor(ImageManager.getImageDescriptor("icons/view16/chat_misc.png"));
@@ -56,7 +53,7 @@ public class OpenChatAction extends Action implements Disposable {
 
     if (Objects.equals(localJID, jid)) return;
 
-    chatRoomsComposite.openChat(chatService.createChat(jid), true);
+    SarosChatView.showAndOpenChat(chatService.createChat(jid), true);
   }
 
   @Override

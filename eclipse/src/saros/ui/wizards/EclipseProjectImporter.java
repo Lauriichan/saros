@@ -1,11 +1,18 @@
 package saros.ui.wizards;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.apache.log4j.Logger;
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IProjectDescription;
@@ -15,6 +22,7 @@ import org.eclipse.core.runtime.CoreException;
 import org.eclipse.core.runtime.IPath;
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.core.runtime.IStatus;
+import org.eclipse.core.runtime.Path;
 import org.eclipse.core.runtime.Platform;
 import org.eclipse.core.runtime.Status;
 import org.eclipse.core.runtime.SubMonitor;
@@ -34,6 +42,9 @@ import saros.negotiation.additional_resource_data.ProjectType;
 final class EclipseProjectImporter {
 
   private static final Logger log = Logger.getLogger(EclipseProjectImporter.class);
+
+  private static final Pattern MAVEN_MODULE_PATTERN =
+      Pattern.compile("<module>\\s*([^<]+?)\\s*</module>", Pattern.CASE_INSENSITIVE);
 
   static final String BUILDSHIP_BUNDLE_ID = "org.eclipse.buildship.core";
   static final String M2E_BUNDLE_ID = "org.eclipse.m2e.core";
@@ -93,11 +104,141 @@ final class EclipseProjectImporter {
 
     if (hasBuildship) {
       scheduleBuildshipSynchronize(project);
+    } else if (effectiveType == ProjectType.MAVEN) {
+      importMavenSubmodules(project, subMonitor.split(1));
     } else if (hasJdt && !hasM2e) {
       tryConfigureJavaClasspath(project);
     }
 
     subMonitor.worked(1);
+  }
+
+  /**
+   * Finds Maven submodule directories under {@code rootDir} by inspecting {@code <module>} entries
+   * in {@code rootDir/pom.xml} and scanning immediate child directories containing a {@code
+   * pom.xml}.
+   */
+  static List<File> findMavenSubmoduleDirs(File rootDir) {
+    Set<File> result = new LinkedHashSet<>();
+    if (rootDir == null || !rootDir.isDirectory()) {
+      return new ArrayList<>();
+    }
+
+    File canonicalRoot;
+    try {
+      canonicalRoot = rootDir.getCanonicalFile();
+    } catch (IOException e) {
+      canonicalRoot = rootDir.getAbsoluteFile();
+    }
+
+    File pom = new File(canonicalRoot, "pom.xml");
+    if (pom.isFile()) {
+      try {
+        String content = new String(Files.readAllBytes(pom.toPath()), StandardCharsets.UTF_8);
+        Matcher matcher = MAVEN_MODULE_PATTERN.matcher(content);
+        while (matcher.find()) {
+          String rel = matcher.group(1).trim();
+          if (rel.isEmpty()) {
+            continue;
+          }
+          File moduleDir = new File(canonicalRoot, rel).getCanonicalFile();
+          if (moduleDir.isDirectory() && !moduleDir.equals(canonicalRoot)) {
+            result.add(moduleDir);
+          }
+        }
+      } catch (IOException e) {
+        log.debug("Could not read pom.xml for Maven module discovery: " + pom, e);
+      }
+    }
+
+    File[] children = canonicalRoot.listFiles();
+    if (children != null) {
+      Arrays.sort(children);
+      for (File child : children) {
+        if (child.isDirectory() && new File(child, "pom.xml").isFile()) {
+          try {
+            File canonicalChild = child.getCanonicalFile();
+            if (!canonicalChild.equals(canonicalRoot)) {
+              result.add(canonicalChild);
+            }
+          } catch (IOException e) {
+            result.add(child.getAbsoluteFile());
+          }
+        }
+      }
+    }
+
+    return new ArrayList<>(result);
+  }
+
+  private static void importMavenSubmodules(IProject rootProject, IProgressMonitor monitor) {
+    IPath rootLocation = rootProject.getLocation();
+    if (rootLocation == null) {
+      return;
+    }
+
+    List<File> moduleDirs = findMavenSubmoduleDirs(rootLocation.toFile());
+    if (moduleDirs.isEmpty()) {
+      return;
+    }
+
+    IWorkspace workspace = rootProject.getWorkspace();
+    List<String> naturesToAdd = new ArrayList<>();
+    if (isNatureInstalled(workspace, EclipseProjectTypeProvider.MAVEN_NATURE)) {
+      naturesToAdd.add(EclipseProjectTypeProvider.MAVEN_NATURE);
+    }
+    if (isNatureInstalled(workspace, EclipseProjectTypeProvider.JAVA_NATURE)) {
+      naturesToAdd.add(EclipseProjectTypeProvider.JAVA_NATURE);
+    }
+
+    IProject[] existingProjects = workspace.getRoot().getProjects();
+    for (File moduleDir : moduleDirs) {
+      IPath modulePath = Path.fromOSString(moduleDir.getAbsolutePath());
+      IProject matched = null;
+      for (IProject candidate : existingProjects) {
+        IPath candLoc = candidate.getLocation();
+        if (candLoc != null && candLoc.equals(modulePath)) {
+          matched = candidate;
+          break;
+        }
+      }
+
+      if (matched != null) {
+        try {
+          if (matched.isOpen()) {
+            matched.refreshLocal(IResource.DEPTH_INFINITE, monitor);
+          }
+          log.info(
+              "Matched existing workspace Maven module project '" + matched.getName() + "'");
+        } catch (CoreException e) {
+          log.warn("Could not refresh existing Maven module " + matched.getName(), e);
+        }
+        continue;
+      }
+
+      String name = moduleDir.getName();
+      IProject moduleProject = workspace.getRoot().getProject(name);
+      if (moduleProject.exists()) {
+        log.info(
+            "Skipping Maven module '"
+                + name
+                + "' because a project with that name already exists at a different location");
+        continue;
+      }
+
+      try {
+        IProjectDescription desc = workspace.newProjectDescription(name);
+        desc.setLocation(modulePath);
+        if (!naturesToAdd.isEmpty()) {
+          desc.setNatureIds(naturesToAdd.toArray(new String[0]));
+        }
+        moduleProject.create(desc, monitor);
+        moduleProject.open(IResource.BACKGROUND_REFRESH, monitor);
+        log.info("Imported Maven submodule project '" + name + "' from " + moduleDir);
+      } catch (CoreException e) {
+        log.warn("Could not import Maven submodule '" + name + "' from " + moduleDir, e);
+      }
+    }
   }
 
   private static boolean isNatureInstalled(IWorkspace workspace, String natureId) {

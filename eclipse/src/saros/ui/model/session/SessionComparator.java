@@ -27,8 +27,19 @@ public class SessionComparator extends ViewerComparator {
         && !(e2 instanceof SessionHeaderElement)) return -1;
 
     /*
-     * Compares session part
+     * Compares session part: pin Shared Projects above participants and sort projects alphabetically
      */
+    if (e1 instanceof SharedProjectsHeaderElement && e2 instanceof UserElement) return -1;
+    if (e1 instanceof UserElement && e2 instanceof SharedProjectsHeaderElement) return 1;
+
+    if (e1 instanceof SharedProjectElement && e2 instanceof SharedProjectElement) {
+      String n1 = ((SharedProjectElement) e1).getReferencePoint().getName();
+      String n2 = ((SharedProjectElement) e2).getReferencePoint().getName();
+      if (n1 == null) return n2 == null ? 0 : -1;
+      if (n2 == null) return 1;
+      return n1.compareToIgnoreCase(n2);
+    }
+
     if (e1 instanceof UserElement && e2 instanceof UserElement) {
       return ((UserElement) e1).compareTo((UserElement) e2);
     }

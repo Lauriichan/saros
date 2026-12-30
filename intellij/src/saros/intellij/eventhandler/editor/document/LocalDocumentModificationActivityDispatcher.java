@@ -7,6 +7,7 @@ import com.intellij.openapi.project.Project;
 import org.jetbrains.annotations.NotNull;
 import saros.filesystem.IFile;
 import saros.intellij.editor.EditorManager;
+import saros.intellij.eventhandler.filesystem.LocalFilesystemModificationHandler;
 import saros.session.ISarosSession;
 
 /**
@@ -44,7 +45,7 @@ public class LocalDocumentModificationActivityDispatcher
 
     IFile file = getFile(document);
 
-    if (file == null) {
+    if (file == null || LocalFilesystemModificationHandler.isFileCreationInProgress(file)) {
       return;
     }
 

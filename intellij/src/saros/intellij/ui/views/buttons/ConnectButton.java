@@ -1,12 +1,11 @@
 package saros.intellij.ui.views.buttons;
 
+import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.JBMenuItem;
 import com.intellij.openapi.ui.JBPopupMenu;
-import com.intellij.openapi.util.TextRange;
 import java.text.MessageFormat;
 import java.util.List;
-import java.util.Scanner;
 import javax.swing.JMenuItem;
 import javax.swing.JPopupMenu;
 import org.apache.log4j.Logger;
@@ -15,12 +14,16 @@ import saros.SarosPluginContext;
 import saros.account.XMPPAccount;
 import saros.account.XMPPAccountStore;
 import saros.communication.connection.ConnectionHandler;
+import saros.communication.connection.IConnectionStateListener;
 import saros.exceptions.IllegalAWTContextException;
+import saros.net.ConnectionState;
 import saros.intellij.ui.Messages;
 import saros.intellij.ui.actions.AbstractSarosAction;
 import saros.intellij.ui.actions.ConnectServerAction;
 import saros.intellij.ui.actions.DisconnectServerAction;
+import saros.intellij.ui.dialogs.AddAccountDialog;
 import saros.intellij.ui.dialogs.RemoveAccountDialog;
+import saros.intellij.ui.preferences.SarosConfigurable;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.util.SafeDialogUtils;
 import saros.net.xmpp.JID;
@@ -34,24 +37,23 @@ public class ConnectButton extends AbstractToolbarButton {
 
   private static final String USER_ID_SEPARATOR = "@";
 
-  private static final boolean ENABLE_CONFIGURE_ACCOUNTS =
-      Boolean.getBoolean("saros.intellij.ENABLE_CONFIGURE_ACCOUNTS");
-
   private final JPopupMenu popupMenu;
 
   private final JMenuItem addAccountItem;
   private final JMenuItem removeAccountItem;
+  private final JMenuItem manageAccountsItem;
   private final JMenuItem createAccountItem;
-  private final JMenuItem configureAccountItem;
   private final JMenuItem disconnectItem;
 
   private final AbstractSarosAction disconnectAction;
   private final ConnectServerAction connectAction;
-  private final AbstractSarosAction configureAccounts;
 
   @Inject private XMPPAccountStore accountStore;
   @Inject private ConnectionHandler connectionHandler;
   @Inject private ISarosSessionManager sarosSessionManager;
+
+  private final IConnectionStateListener connectionStateListener =
+      (state, error) -> updateConnectionTooltip(state);
 
   public ConnectButton(@NotNull Project project) {
     super(
@@ -64,25 +66,13 @@ public class ConnectButton extends AbstractToolbarButton {
 
     disconnectAction = new DisconnectServerAction(project);
     connectAction = new ConnectServerAction(project);
-    configureAccounts =
-        new AbstractSarosAction() {
-          @Override
-          public String getActionName() {
-            throw new UnsupportedOperationException("Not yet implemented");
-          }
-
-          @Override
-          public void execute() {
-            throw new UnsupportedOperationException("Not yet implemented");
-          }
-        };
 
     popupMenu = new JBPopupMenu();
 
     addAccountItem = createAddAccountMenuItem();
     removeAccountItem = createRemoveAccountMenuItem();
+    manageAccountsItem = createManageAccountsMenuItem();
     createAccountItem = createCreateAccountMenuItem();
-    configureAccountItem = createConfigureAccountMenuItem();
     disconnectItem = createDisconnectMenuItem();
 
     popupMenu.setForeground(FOREGROUND_COLOR);
@@ -90,22 +80,52 @@ public class ConnectButton extends AbstractToolbarButton {
 
     addMenuItems();
 
-    addActionListener(
-        actionEvent -> {
-          if (accountStore.isEmpty()) {
-            XMPPAccount account = createNewAccount();
+    if (connectionHandler != null) {
+      connectionHandler.addConnectionStateListener(connectionStateListener);
+      updateConnectionTooltip(connectionHandler.getConnectionState());
+    }
 
-            if (account != null) {
-              addMenuItems();
+    addActionListener(actionEvent -> performPrimaryAction());
+  }
 
-              askToConnectToAccount(account);
+  /**
+   * Eclipse-style primary Connect click: disconnects when connected/connecting, otherwise connects
+   * immediately with this IDE's default account (or prompts to create one when none exist).
+   */
+  public void performPrimaryAction() {
+    ConnectionState state =
+        connectionHandler != null
+            ? connectionHandler.getConnectionState()
+            : ConnectionState.NOT_CONNECTED;
+    if (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING) {
+      disconnectAction.execute();
+      return;
+    }
 
-              return;
-            }
-          }
+    if (accountStore.isEmpty()) {
+      XMPPAccount account = createNewAccount();
+      if (account != null) {
+        addMenuItems();
+        askToConnectToAccount(account);
+      }
+      return;
+    }
 
-          popupMenu.show(ConnectButton.this, 0, getBounds().y + getBounds().height);
-        });
+    XMPPAccount target = accountStore.getDefaultAccount();
+    if (target == null) {
+      List<XMPPAccount> all = accountStore.getAllAccounts();
+      if (!all.isEmpty()) {
+        target = all.get(0);
+      }
+    }
+    if (target != null) {
+      connectAction.executeWithUser(target.getUsername() + USER_ID_SEPARATOR + target.getDomain());
+    }
+  }
+
+  public void showPopupMenu(@NotNull java.awt.Component invoker, int x, int y) {
+    addMenuItems();
+    popupMenu.show(invoker, x, y);
   }
 
   private JMenuItem createAddAccountMenuItem() {
@@ -213,13 +233,12 @@ public class ConnectButton extends AbstractToolbarButton {
     return createAccountItem;
   }
 
-  private JMenuItem createConfigureAccountMenuItem() {
-    JMenuItem configureAccountItem =
-        getPreconfiguredMenuItem(Messages.ConnectButton_configure_accounts);
-
-    configureAccountItem.addActionListener(actionEvent -> configureAccounts.execute());
-
-    return configureAccountItem;
+  private JMenuItem createManageAccountsMenuItem() {
+    JMenuItem manageItem = getPreconfiguredMenuItem("Manage Accounts...");
+    manageItem.addActionListener(
+        actionEvent ->
+            ShowSettingsUtil.getInstance().showSettingsDialog(project, SarosConfigurable.class));
+    return manageItem;
   }
 
   private JMenuItem createDisconnectMenuItem() {
@@ -230,42 +249,116 @@ public class ConnectButton extends AbstractToolbarButton {
     return disconnectItem;
   }
 
+  private void updateConnectionTooltip(ConnectionState state) {
+    javax.swing.SwingUtilities.invokeLater(
+        () -> {
+          if (project.isDisposed()) {
+            return;
+          }
+          if (state == ConnectionState.CONNECTED && connectionHandler != null) {
+            JID localJid = connectionHandler.getLocalJID();
+            String jidText = localJid != null ? localJid.getBareJID().toString() : "XMPP";
+            setToolTipText("Disconnect (" + jidText + ")");
+          } else if (state == ConnectionState.CONNECTING) {
+            setToolTipText("Connecting...");
+          } else {
+            XMPPAccount defaultAcc = accountStore != null ? accountStore.getDefaultAccount() : null;
+            if (defaultAcc == null && accountStore != null && !accountStore.isEmpty()) {
+              defaultAcc = accountStore.getAllAccounts().get(0);
+            }
+            if (defaultAcc != null) {
+              setToolTipText(
+                  "Connect ("
+                      + defaultAcc.getUsername()
+                      + USER_ID_SEPARATOR
+                      + defaultAcc.getDomain()
+                      + ")");
+            } else {
+              setToolTipText(Messages.ConnectButton_tooltip);
+            }
+          }
+        });
+  }
+
   @Override
   public void dispose() {
-    // NOP
+    if (connectionHandler != null) {
+      connectionHandler.removeConnectionStateListener(connectionStateListener);
+    }
   }
 
   private void addMenuItems() {
     popupMenu.removeAll();
+    XMPPAccount defaultAcc = accountStore.getDefaultAccount();
+    ConnectionState state =
+        connectionHandler != null
+            ? connectionHandler.getConnectionState()
+            : ConnectionState.NOT_CONNECTED;
+    JID localJid = connectionHandler != null ? connectionHandler.getLocalJID() : null;
+    String connectedBareJid = localJid != null ? localJid.getBareJID().toString() : null;
+
     for (XMPPAccount account : accountStore.getAllAccounts()) {
-      createAccountMenuItem(account);
+      createAccountMenuItem(account, defaultAcc, state, connectedBareJid);
     }
 
     popupMenu.addSeparator();
     popupMenu.add(addAccountItem);
     removeAccountItem.setEnabled(!accountStore.isEmpty());
     popupMenu.add(removeAccountItem);
+    popupMenu.add(manageAccountsItem);
     popupMenu.add(createAccountItem);
-
-    if (ENABLE_CONFIGURE_ACCOUNTS) {
-      popupMenu.add(configureAccountItem);
-    }
-
+    disconnectItem.setEnabled(
+        state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING);
     popupMenu.add(disconnectItem);
   }
 
-  private void createAccountMenuItem(XMPPAccount account) {
-    final String userName = account.getUsername() + USER_ID_SEPARATOR + account.getDomain();
-    JMenuItem accountItem = createMenuItemForUser(userName);
+  private void createAccountMenuItem(
+      XMPPAccount account,
+      XMPPAccount defaultAccount,
+      ConnectionState state,
+      String connectedBareJid) {
+    final String bareJid = account.getUsername() + USER_ID_SEPARATOR + account.getDomain();
+    boolean isConnected =
+        (state == ConnectionState.CONNECTED || state == ConnectionState.CONNECTING)
+            && connectedBareJid != null
+            && connectedBareJid.equalsIgnoreCase(bareJid);
+    boolean isDefault = account.equals(defaultAccount);
+
+    StringBuilder label = new StringBuilder(bareJid);
+    if (isConnected) {
+      label.append(" (connected)");
+    }
+    if (isDefault) {
+      label.append(" (default)");
+    }
+
+    JMenuItem accountItem = getPreconfiguredMenuItem(label.toString());
+    accountItem.addActionListener(
+        actionEvent -> {
+          ConnectionState currentState =
+              connectionHandler != null
+                  ? connectionHandler.getConnectionState()
+                  : ConnectionState.NOT_CONNECTED;
+          JID currentJid = connectionHandler != null ? connectionHandler.getLocalJID() : null;
+          String activeBare = currentJid != null ? currentJid.getBareJID().toString() : null;
+          boolean switchingAccount =
+              (currentState == ConnectionState.CONNECTED
+                      || currentState == ConnectionState.CONNECTING)
+                  && activeBare != null
+                  && !activeBare.equalsIgnoreCase(bareJid);
+          if (switchingAccount) {
+            ThreadUtils.runSafeAsync(
+                "Switching XMPP account to " + bareJid,
+                log,
+                () -> {
+                  connectionHandler.disconnect();
+                  connectAction.executeWithUser(bareJid);
+                });
+          } else {
+            connectAction.executeWithUser(bareJid);
+          }
+        });
     popupMenu.add(accountItem);
-  }
-
-  private JMenuItem createMenuItemForUser(final String userName) {
-    JMenuItem accountItem = getPreconfiguredMenuItem(userName);
-
-    accountItem.addActionListener(actionEvent -> connectAction.executeWithUser(userName));
-
-    return accountItem;
   }
 
   private void askToConnectToAccount(@NotNull XMPPAccount account) {
@@ -295,159 +388,11 @@ public class ConnectButton extends AbstractToolbarButton {
    *     the creation was canceled by the user or the user entered at least one illegal value
    */
   private XMPPAccount createNewAccount() {
-    final String userID;
-
     try {
-      userID =
-          SafeDialogUtils.showInputDialog(
-              project,
-              Messages.ConnectButton_account_creation_jid_message,
-              Messages.ConnectButton_account_creation_jid_initial_input,
-              Messages.ConnectButton_account_creation_jid_title,
-              new TextRange(0, 0));
-
-    } catch (IllegalAWTContextException e) {
-      log.error("Account creation failed.", e);
-
-      showAccountCreationFailedError(e);
-
-      return null;
-    }
-
-    if (userID == null) {
-      log.debug("Account creation canceled by user during user id entry.");
-
-      return null;
-    }
-
-    JID jid = new JID(userID);
-
-    if (!jid.isValid() || jid.getName().isEmpty()) {
-      SafeDialogUtils.showError(
-          project,
-          Messages.ConnectButton_account_creation_invalid_jid_message,
-          Messages.ConnectButton_account_creation_invalid_jid_title);
-
-      log.debug("Account creation failed as the user did not provide a valid user id.");
-
-      return null;
-    }
-
-    String username = jid.getName();
-    String domain = jid.getDomain();
-
-    final String password;
-
-    try {
-      password =
-          SafeDialogUtils.showPasswordDialog(
-              project,
-              Messages.ConnectButton_account_creation_password_message,
-              Messages.ConnectButton_account_creation_password_title);
-
-    } catch (IllegalAWTContextException e) {
-      log.error("Account creation failed.", e);
-
-      showAccountCreationFailedError(e);
-
-      return null;
-    }
-
-    if (password == null) {
-      log.debug("Account creation canceled by user during password entry.");
-
-      return null;
-
-    } else if (password.isEmpty()) {
-      SafeDialogUtils.showError(
-          project,
-          Messages.ConnectButton_account_creation_invalid_password_message,
-          Messages.ConnectButton_account_creation_invalid_password_title);
-
-      log.debug("Account creation failed as the user did not provide a valid password.");
-
-      return null;
-    }
-
-    int port = 0;
-
-    String server;
-
-    try {
-      server =
-          SafeDialogUtils.showInputDialog(
-              project,
-              Messages.ConnectButton_account_creation_xmpp_server_message,
-              Messages.ConnectButton_account_creation_xmpp_server_initial_input,
-              Messages.ConnectButton_account_creation_xmpp_server_title);
-
-    } catch (IllegalAWTContextException e) {
-      log.error("Account creation failed.", e);
-
-      showAccountCreationFailedError(e);
-
-      return null;
-    }
-
-    if (server == null) {
-      log.debug("Account creation canceled by user during server entry.");
-
-      return null;
-
-    } else if (!server.isEmpty()) {
-      String portUserEntry;
-
-      try {
-        portUserEntry =
-            SafeDialogUtils.showInputDialog(
-                project,
-                Messages.ConnectButton_account_creation_xmpp_server_port_title,
-                Messages.ConnectButton_account_creation_xmpp_server_port_initial_input,
-                Messages.ConnectButton_account_creation_xmpp_server_port_message);
-
-      } catch (IllegalAWTContextException e) {
-        log.error("Account creation failed.", e);
-
-        showAccountCreationFailedError(e);
-
-        return null;
-      }
-
-      if (portUserEntry == null) {
-        log.debug("Account creation canceled by user during server port entry.");
-
-        return null;
-      }
-
-      Scanner scanner = new Scanner(portUserEntry.trim());
-
-      if (scanner.hasNextInt(10)) {
-        port = scanner.nextInt(10);
-
-        scanner.close();
-
-      } else {
-        scanner.close();
-
-        SafeDialogUtils.showError(
-            project,
-            Messages.ConnectButton_account_creation_xmpp_server_invalid_port_message,
-            Messages.ConnectButton_account_creation_xmpp_server_invalid_port_title);
-
-        log.debug("Account creation failed as the user did not provide a valid server port.");
-
-        return null;
-      }
-    }
-
-    try {
-      return accountStore.createAccount(username, password, domain, server, port, true, true);
-
+      return AddAccountDialog.showAndCreateAccount(project, this, accountStore);
     } catch (IllegalArgumentException e) {
       log.error("Account creation failed", e);
-
       showAccountCreationFailedError(e);
-
       return null;
     }
   }

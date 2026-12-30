@@ -16,7 +16,6 @@ import org.eclipse.ui.IWorkbenchPreferencePage;
 import saros.SarosPluginContext;
 import saros.annotations.Component;
 import saros.preferences.EclipsePreferenceConstants;
-import saros.preferences.PreferenceConstants;
 import saros.repackaged.picocontainer.annotations.Inject;
 
 @Component(module = "prefs")
@@ -29,7 +28,6 @@ public class CommunicationPreferencePage extends FieldEditorPreferencePage
   private StringFieldEditor chatserver;
   private BooleanFieldEditor useCustomChatServer;
   private BooleanFieldEditor useIRCStyleChatLayout;
-  private StringFieldEditor skypeName;
 
   public CommunicationPreferencePage() {
     super(FieldEditorPreferencePage.GRID);
@@ -73,14 +71,9 @@ public class CommunicationPreferencePage extends FieldEditorPreferencePage
             "Always use custom chatserver",
             chatGroup);
 
-    skypeName =
-        new StringFieldEditor(
-            PreferenceConstants.SKYPE_USERNAME, "Skype name:", getFieldEditorParent());
-
     addField(useIRCStyleChatLayout);
     addField(chatserver);
     addField(useCustomChatServer);
-    addField(skypeName);
   }
 
   @Override

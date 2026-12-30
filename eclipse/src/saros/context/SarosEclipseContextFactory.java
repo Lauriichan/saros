@@ -6,8 +6,8 @@ import org.osgi.framework.Bundle;
 import org.osgi.service.prefs.Preferences;
 import saros.Saros;
 import saros.awareness.AwarenessInformationCollector;
-import saros.communication.SkypeManager;
 import saros.communication.chat.muc.negotiation.MUCNegotiationManager;
+import saros.editor.AlwaysUseSarosSelectionColorManager;
 import saros.editor.EditorManager;
 import saros.editor.IEditorManager;
 import saros.monitoring.remote.EclipseRemoteProgressIndicatorFactoryImpl;
@@ -62,6 +62,7 @@ public class SarosEclipseContextFactory extends AbstractContextFactory {
       Component.create(XMPPAuthorizationHandler.class),
       Component.create(ConnectingFailureHandler.class),
       Component.create(IncomingFileTransferHandler.class),
+      Component.create(AlwaysUseSarosSelectionColorManager.class),
 
       // SWT EDT support
       Component.create(UISynchronizer.class, EclipseSWTSynchronizer.class),
@@ -70,7 +71,6 @@ public class SarosEclipseContextFactory extends AbstractContextFactory {
       Component.create(
           IRemoteProgressIndicatorFactory.class, EclipseRemoteProgressIndicatorFactoryImpl.class),
       Component.create(MUCNegotiationManager.class),
-      Component.create(SkypeManager.class),
       Component.create(AwarenessInformationCollector.class),
       // Central connect/disconnect access point for the UI
       Component.create(XMPPConnectionSupport.class)

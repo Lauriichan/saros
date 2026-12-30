@@ -13,6 +13,8 @@ public final class ShareSelectionRegistry {
   private static final ConcurrentMap<IReferencePoint, ShareSelectionFilter> FILTERS =
       new ConcurrentHashMap<>();
 
+  private static final Object UPDATE_LOCK = new Object();
+
   private ShareSelectionRegistry() {
     // utility class
   }
@@ -47,6 +49,51 @@ public final class ShareSelectionRegistry {
       return;
     }
     FILTERS.remove(referencePoint);
+  }
+
+  /**
+   * Includes {@code relativePath} in {@code referencePoint}'s filter (loading from {@code rootDir}
+   * if not yet registered), updates the registry, and persists {@code .sarosignore} when {@code
+   * rootDir} is non-null.
+   */
+  public static ShareSelectionFilter includeResource(
+      IReferencePoint referencePoint, Path rootDir, Path relativePath) {
+    synchronized (UPDATE_LOCK) {
+      ShareSelectionFilter current = getOrLoadFilter(referencePoint, rootDir);
+      ShareSelectionFilter updated = current.withIncluded(relativePath);
+      setFilter(referencePoint, updated);
+      if (rootDir != null) {
+        ShareSelectionFilter.save(rootDir, updated);
+      }
+      return updated;
+    }
+  }
+
+  /**
+   * Excludes {@code relativePath} from {@code referencePoint}'s filter (loading from {@code
+   * rootDir} if not yet registered), updates the registry, and persists {@code .sarosignore} when
+   * {@code rootDir} is non-null.
+   */
+  public static ShareSelectionFilter excludeResource(
+      IReferencePoint referencePoint, Path rootDir, Path relativePath) {
+    synchronized (UPDATE_LOCK) {
+      ShareSelectionFilter current = getOrLoadFilter(referencePoint, rootDir);
+      ShareSelectionFilter updated = current.withExcluded(relativePath);
+      setFilter(referencePoint, updated);
+      if (rootDir != null) {
+        ShareSelectionFilter.save(rootDir, updated);
+      }
+      return updated;
+    }
+  }
+
+  private static ShareSelectionFilter getOrLoadFilter(
+      IReferencePoint referencePoint, Path rootDir) {
+    ShareSelectionFilter current = referencePoint != null ? FILTERS.get(referencePoint) : null;
+    if (current == null && rootDir != null) {
+      current = ShareSelectionFilter.load(rootDir);
+    }
+    return current != null ? current : ShareSelectionFilter.empty();
   }
 
   /**

@@ -14,6 +14,7 @@ import org.eclipse.ui.ISelectionListener;
 import org.eclipse.ui.IWorkbenchPart;
 import saros.SarosPluginContext;
 import saros.repackaged.picocontainer.annotations.Inject;
+import saros.editor.annotations.SarosAnnotation;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
 import saros.session.ISessionLifecycleListener;
@@ -22,7 +23,6 @@ import saros.ui.ImageManager;
 import saros.ui.util.SWTUtils;
 import saros.ui.util.selection.SelectionUtils;
 import saros.ui.util.selection.retriever.SelectionRetrieverFactory;
-import saros.util.CoreUtils;
 
 public class RemoveUserAction extends Action {
 
@@ -115,7 +115,7 @@ public class RemoveUserAction extends Action {
 
               List<String> userNames = new ArrayList<String>();
 
-              for (User user : users) userNames.add(CoreUtils.determineUserDisplayName(user));
+              for (User user : users) userNames.add(SarosAnnotation.resolveUserDisplayName(user));
 
               monitor.beginTask(
                   "Removing user(s): " + StringUtils.join(userNames, ", "),

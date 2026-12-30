@@ -3,9 +3,13 @@ package saros.ui.wizards.pages;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import org.apache.log4j.Logger;
 import org.eclipse.core.resources.IContainer;
+import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IResource;
+import org.eclipse.jface.viewers.Viewer;
+import org.eclipse.jface.viewers.ViewerFilter;
 import org.eclipse.jface.wizard.WizardPage;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.BusyIndicator;
@@ -13,6 +17,7 @@ import org.eclipse.swt.layout.GridData;
 import org.eclipse.swt.layout.GridLayout;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Shell;
+import org.eclipse.swt.widgets.Text;
 import org.eclipse.ui.PlatformUI;
 import saros.preferences.EclipsePreferenceConstants;
 import saros.ui.Messages;
@@ -27,6 +32,9 @@ public class ResourceSelectionWizardPage extends WizardPage {
   private static final Logger log = Logger.getLogger(ResourceSelectionWizardPage.class);
 
   private ResourceSelectionComposite resourceSelectionComposite;
+
+  private Text searchText;
+  private String searchFilterQuery = "";
 
   private Collection<IResource> preselectedResources;
 
@@ -73,9 +81,42 @@ public class ResourceSelectionWizardPage extends WizardPage {
 
     composite.setLayout(new GridLayout(1, false));
 
+    searchText = new Text(composite, SWT.SEARCH | SWT.ICON_CANCEL | SWT.BORDER);
+    searchText.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+    searchText.setMessage("Filter projects...");
+
     createResourceSelectionComposite(composite);
 
-    resourceSelectionComposite.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+    GridData treeLayoutData = new GridData(SWT.FILL, SWT.FILL, true, true);
+    treeLayoutData.heightHint = 320;
+    resourceSelectionComposite.setLayoutData(treeLayoutData);
+
+    resourceSelectionComposite
+        .getViewer()
+        .addFilter(
+            new ViewerFilter() {
+              @Override
+              public boolean select(Viewer viewer, Object parentElement, Object element) {
+                if (searchFilterQuery.isEmpty()) {
+                  return true;
+                }
+                if (element instanceof IProject) {
+                  return ((IProject) element)
+                      .getName()
+                      .toLowerCase(Locale.ROOT)
+                      .contains(searchFilterQuery);
+                }
+                return true;
+              }
+            });
+
+    searchText.addModifyListener(
+        e -> {
+          searchFilterQuery = searchText.getText().trim().toLowerCase(Locale.ROOT);
+          List<IContainer> selected = resourceSelectionComposite.getSelectedBaseContainers();
+          resourceSelectionComposite.getViewer().refresh();
+          resourceSelectionComposite.getViewer().setCheckedElements(selected.toArray());
+        });
   }
 
   /**

@@ -36,6 +36,11 @@ public class PreferenceInitializer {
     store.setDefault(PreferenceConstants.FAVORITE_SESSION_COLOR_ID, UserColorID.UNKNOWN);
 
     store.setDefault(PreferenceConstants.SESSION_NICKNAME, "");
+    store.setDefault(PreferenceConstants.REMOTE_NICKNAMES, "");
+    store.setDefault(PreferenceConstants.SOUND_FILE_MESSAGE_SENT, "");
+    store.setDefault(PreferenceConstants.SOUND_FILE_MESSAGE_RECEIVED, "");
+    store.setDefault(PreferenceConstants.SOUND_FILE_CONTACT_ONLINE, "");
+    store.setDefault(PreferenceConstants.SOUND_FILE_CONTACT_OFFLINE, "");
     store.setDefault(PreferenceConstants.INSTANT_SESSION_START_PREFERRED, false);
   }
 }

@@ -179,10 +179,16 @@ public class XMPPContact {
     return !getStatus().equals(oldStatus) || oldSupport != hasSarosSupport();
   }
 
-  /** Remove all resources. */
-  void removeResources() {
+  /**
+   * Remove all resources.
+   *
+   * @return true if at least one resource was removed
+   */
+  boolean removeResources() {
+    boolean hadResources = !resources.isEmpty();
     resources.clear();
     bestResource = Optional.empty();
+    return hadResources;
   }
 
   /**

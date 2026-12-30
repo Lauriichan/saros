@@ -16,9 +16,9 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import com.intellij.openapi.ui.JBPopupMenu;
 import javax.swing.JMenu;
 import javax.swing.JMenuItem;
-import javax.swing.JPopupMenu;
 import org.apache.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -43,7 +43,7 @@ import saros.net.xmpp.JID;
  */
 // TODO add menu point to open dialog to choose directory to share once added
 //  TODO move project module to separate section listed first
-class StartSessionContactPopMenu extends JPopupMenu {
+class StartSessionContactPopMenu extends JBPopupMenu {
 
   private static final Logger log = Logger.getLogger(StartSessionContactPopMenu.class);
 

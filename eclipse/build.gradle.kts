@@ -1,3 +1,7 @@
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("saros.gradle.eclipse.plugin")
 }
@@ -45,7 +49,42 @@ tasks {
         jvmArgs("--add-opens=java.base/java.nio.charset=ALL-UNNAMED")
     }
 
+    val buildTimestampQualifier =
+        ZonedDateTime.now(ZoneOffset.UTC)
+            .format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+
+    val manifestVersionRegex =
+        Regex("(?m)^(Bundle-Version:\\s*([0-9]+\\.[0-9]+\\.[0-9]+))(?:\\.[^\\r\\n]+)?\\s*$")
+    val baseBundleVersion =
+        manifestVersionRegex.find(file("META-INF/MANIFEST.MF").readText(Charsets.UTF_8))
+            ?.groupValues?.get(2)
+            ?: error("Could not determine Bundle-Version from eclipse/META-INF/MANIFEST.MF")
+    val stampedBundleVersion = "$baseBundleVersion.$buildTimestampQualifier"
+
+    val stampedManifestFile = layout.buildDirectory.file("generated-manifest/MANIFEST.MF")
+
+    val generateStampedManifest =
+        register("generateStampedManifest") {
+            inputs.file("META-INF/MANIFEST.MF")
+            outputs.file(stampedManifestFile)
+            outputs.upToDateWhen { false }
+            doLast {
+                val outFile = stampedManifestFile.get().asFile
+                outFile.parentFile.mkdirs()
+                val text = file("META-INF/MANIFEST.MF").readText(Charsets.UTF_8)
+                val replaced = text.replace(manifestVersionRegex, "Bundle-Version: $stampedBundleVersion")
+                outFile.writeText(replaced, Charsets.UTF_8)
+            }
+        }
+
     jar {
+        isPreserveFileTimestamps = true
+        dependsOn(generateStampedManifest)
+        inputs.file(stampedManifestFile)
+        outputs.upToDateWhen { false }
+        doFirst {
+            manifest.from(stampedManifestFile.get().asFile)
+        }
         into("assets") {
             from("assets")
         }
@@ -89,11 +128,15 @@ tasks {
     register<Zip>("dropin") {
         dependsOn(":saros.core:jar", "jar")
 
+        isPreserveFileTimestamps = true
+        outputs.upToDateWhen { false }
         archiveFileName.set("saros-eclipse-dropin.zip")
         destinationDirectory.set(project.file("build/dropin"))
 
         into("plugins") {
-            from(project.tasks.named("jar"))
+            from(project.tasks.named("jar")) {
+                rename { "saros.eclipse_$stampedBundleVersion.jar" }
+            }
             from(project(":saros.core").tasks.named("jar"))
         }
     }

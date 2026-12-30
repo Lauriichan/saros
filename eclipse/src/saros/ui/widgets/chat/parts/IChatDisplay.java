@@ -33,6 +33,16 @@ public interface IChatDisplay {
    */
   public void addMessage(Object entity, String name, String message, Date time, Color color);
 
+  /**
+   * Adds a system notification line (e.g. user joined/left) with a timestamp.
+   *
+   * @param message the system message text
+   * @param time the event timestamp
+   */
+  public default void addSystemMessage(String message, Date time) {
+    addMessage(null, "", message, time, null);
+  }
+
   /** Clears the current content of this <code>IChatDisplay</code>. */
   public void clear();
 

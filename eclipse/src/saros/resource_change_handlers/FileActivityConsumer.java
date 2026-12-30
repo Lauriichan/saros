@@ -6,7 +6,9 @@ import java.nio.charset.IllegalCharsetNameException;
 import java.nio.charset.UnsupportedCharsetException;
 import java.util.Arrays;
 import org.apache.log4j.Logger;
+import org.eclipse.core.resources.IContainer;
 import org.eclipse.core.resources.IFile;
+import org.eclipse.core.resources.IResource;
 import org.eclipse.core.runtime.CoreException;
 import saros.activities.FileActivity;
 import saros.activities.IActivity;
@@ -170,9 +172,10 @@ public class FileActivityConsumer extends AbstractActivityConsumer implements St
     final String encoding = activity.getEncoding();
     final byte[] newContent = activity.getContent();
 
+    boolean exists = file.exists();
     byte[] actualContent = null;
 
-    if (file.exists()) actualContent = FileUtils.getLocalFileContent(file);
+    if (exists) actualContent = FileUtils.getLocalFileContent(file);
 
     if (!Arrays.equals(newContent, actualContent)) {
       FileUtils.writeFile(new ByteArrayInputStream(newContent), file);
@@ -181,5 +184,12 @@ public class FileActivityConsumer extends AbstractActivityConsumer implements St
     }
 
     if (encoding != null) sarosFile.setCharset(encoding);
+
+    if (!exists) {
+      IContainer parent = file.getParent();
+      if (parent != null && parent.exists()) {
+        parent.refreshLocal(IResource.DEPTH_ONE, null);
+      }
+    }
   }
 }

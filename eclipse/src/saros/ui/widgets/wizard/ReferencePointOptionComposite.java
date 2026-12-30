@@ -81,7 +81,6 @@ public class ReferencePointOptionComposite extends Composite {
     super.setLayout(layout);
 
     createNewProjectGroup();
-    createNewDirectoryGroup();
     createExistingDirectoryGroup();
 
     addDisposeListener(e -> listeners.clear());
@@ -123,10 +122,6 @@ public class ReferencePointOptionComposite extends Composite {
   private LocalRepresentationOption getSelectedOption() {
     if (newProjectRadioButton.getSelection()) {
       return LocalRepresentationOption.NEW_PROJECT;
-    }
-
-    if (newDirectoryRadioButton.getSelection()) {
-      return LocalRepresentationOption.NEW_DIRECTORY;
     }
 
     if (existingDirectoryRadioButton.getSelection()) {
@@ -220,17 +215,7 @@ public class ReferencePointOptionComposite extends Composite {
    *     </code>
    */
   public void setNewDirectoryOptionSelected(String directoryName, String directoryBasePath) {
-    setRadioButtonSelection(LocalRepresentationOption.NEW_DIRECTORY);
-
-    newDirectoryNameText.setFocus();
-
-    if (directoryBasePath != null) {
-      newDirectoryBasePathText.setText(directoryBasePath);
-    }
-
-    if (directoryName != null) {
-      newDirectoryNameText.setText(directoryName);
-    }
+    setNewProjectOptionSelected(directoryName);
   }
 
   /**
@@ -257,7 +242,7 @@ public class ReferencePointOptionComposite extends Composite {
    */
   public void setNewDirectoryName(String directoryName) {
     if (directoryName != null) {
-      newDirectoryNameText.setText(directoryName);
+      newProjectNameText.setText(directoryName);
     }
   }
 
@@ -407,10 +392,9 @@ public class ReferencePointOptionComposite extends Composite {
   private void createExistingDirectoryGroup() {
     /* Radio Button */
     existingDirectoryRadioButton = new Button(this, SWT.RADIO);
-    existingDirectoryRadioButton.setText(
-        Messages.ReferencePointOptionComposite_use_existing_directory);
+    existingDirectoryRadioButton.setText("Use existing project");
     existingDirectoryRadioButton.setToolTipText(
-        Messages.ReferencePointOptionComposite_tooltip_existing_directory);
+        "Use an existing project from your Eclipse workspace.");
     existingDirectoryRadioButton.setSelection(false);
 
     GridData gridData = new GridData();
@@ -435,9 +419,9 @@ public class ReferencePointOptionComposite extends Composite {
 
     /* Label */
     Label existingDirectoryLabel = new Label(this, SWT.RIGHT);
-    existingDirectoryLabel.setText(Messages.ReferencePointOptionComposite_existing_directory_path);
+    existingDirectoryLabel.setText("Project:");
     existingDirectoryLabel.setToolTipText(
-        Messages.ReferencePointOptionComposite_tooltip_existing_directory_path);
+        "Select an existing project from your Eclipse workspace.");
     existingDirectoryLabel.setLayoutData(new GridData(SWT.BEGINNING, SWT.BEGINNING, false, false));
 
     /* Text box */
@@ -458,8 +442,7 @@ public class ReferencePointOptionComposite extends Composite {
         new SelectionAdapter() {
           @Override
           public void widgetSelected(SelectionEvent e) {
-            String existingDirectoryPath =
-                showBrowseDialog(Messages.ReferencePointOptionComposite_select_existing_directory);
+            String existingDirectoryPath = showBrowseDialog("Select existing project");
 
             if (existingDirectoryPath != null) {
               existingDirectoryPathText.setText(existingDirectoryPath);
@@ -521,11 +504,9 @@ public class ReferencePointOptionComposite extends Composite {
     }
 
     newProjectRadioButton.setSelection(newProjectOptionsSelected);
-    newDirectoryRadioButton.setSelection(newDirectoryOptionsSelected);
     existingDirectoryRadioButton.setSelection(existingDirectoryOptionsSelected);
 
     setNewProjectFieldsEnabled(newProjectOptionsSelected);
-    setNewDirectoryFieldsEnabled(newDirectoryOptionsSelected);
     setExistingDirectoryFieldsEnabled(existingDirectoryOptionsSelected);
   }
 
@@ -564,7 +545,6 @@ public class ReferencePointOptionComposite extends Composite {
     }
 
     setNewProjectFieldsEnabled(newProjectOptionsEnabled);
-    setNewDirectoryFieldsEnabled(newDirectoryOptionsEnabled);
     setExistingDirectoryFieldsEnabled(existingDirectoryOptionsEnabled);
   }
 
@@ -585,9 +565,7 @@ public class ReferencePointOptionComposite extends Composite {
    * @param enabled whether to enable the fields
    */
   private void setNewDirectoryFieldsEnabled(boolean enabled) {
-    newDirectoryNameText.setEnabled(enabled);
-    newDirectoryBasePathText.setEnabled(enabled);
-    newDirectoryBasePathBrowseButton.setEnabled(enabled);
+    // Removed "Create new directory" option from Eclipse UI.
   }
 
   /**

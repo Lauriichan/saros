@@ -1,6 +1,7 @@
 package saros.resource_change_handlers;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -8,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import org.apache.log4j.Logger;
 import org.eclipse.core.resources.IContainer;
+import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IResourceChangeEvent;
 import org.eclipse.core.resources.IResourceChangeListener;
@@ -17,10 +19,15 @@ import org.eclipse.core.resources.ResourcesPlugin;
 import org.eclipse.core.runtime.CoreException;
 import org.eclipse.core.runtime.jobs.IJobManager;
 import org.eclipse.core.runtime.jobs.Job;
+import saros.activities.FileActivity;
+import saros.activities.FileActivity.Purpose;
+import saros.activities.FileActivity.Type;
+import saros.activities.FolderCreatedActivity;
 import saros.activities.IActivity;
 import saros.activities.IResourceActivity;
 import saros.annotations.Component;
 import saros.editor.EditorManager;
+import saros.filesystem.IFolder;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
 import saros.filesystem.ResourceConverter;
@@ -29,8 +36,10 @@ import saros.repackaged.picocontainer.Startable;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.AbstractActivityProducer;
 import saros.session.ISarosSession;
+import saros.session.User;
 import saros.synchronize.Blockable;
 import saros.synchronize.StopManager;
+import saros.util.FileUtils;
 
 /**
  * This manager is responsible for handling all resource changes that aren't handled by the
@@ -118,6 +127,90 @@ public class SharedResourcesManager extends AbstractActivityProducer
     this.sarosSession = sarosSession;
     this.editorManager = editorManager;
     this.stopManager = stopManager;
+  }
+
+  /**
+   * Synchronizes a newly included file or folder (along with any missing parent/descendant folders
+   * and non-ignored child files) to remote session peers by dispatching {@link
+   * FolderCreatedActivity} and {@link FileActivity} creation activities.
+   */
+  public void syncIncludedResource(
+      IReferencePoint referencePoint, org.eclipse.core.resources.IResource resource) {
+    if (referencePoint == null || resource == null || !sarosSession.hasWriteAccess()) {
+      return;
+    }
+    IContainer rootDelegate = ResourceConverter.getDelegate(referencePoint);
+    if (rootDelegate == null || !resource.exists()) {
+      return;
+    }
+
+    User localUser = sarosSession.getLocalUser();
+    List<IActivity> activities = new ArrayList<>();
+
+    // Emit missing ancestor folders inside the reference point top-down.
+    List<IContainer> ancestors = new ArrayList<>();
+    IContainer parent = resource.getParent();
+    while (parent != null && !parent.equals(rootDelegate)) {
+      ancestors.add(parent);
+      parent = parent.getParent();
+    }
+    Collections.reverse(ancestors);
+    for (IContainer ancestor : ancestors) {
+      IResource wrapped = ResourceConverter.convertToResource(referencePoint, ancestor);
+      if (wrapped instanceof IFolder && sarosSession.isShared(wrapped)) {
+        activities.add(new FolderCreatedActivity(localUser, (IFolder) wrapped));
+      }
+    }
+
+    List<IActivity> folderActivities = new ArrayList<>();
+    List<IActivity> fileActivities = new ArrayList<>();
+    collectIncludedActivities(referencePoint, localUser, resource, folderActivities, fileActivities);
+
+    activities.addAll(folderActivities);
+    activities.addAll(fileActivities);
+    for (IActivity activity : activities) {
+      fireActivity(activity);
+    }
+  }
+
+  private void collectIncludedActivities(
+      IReferencePoint referencePoint,
+      User localUser,
+      org.eclipse.core.resources.IResource resource,
+      List<IActivity> folderActivities,
+      List<IActivity> fileActivities) {
+    if (resource == null || !resource.exists() || resource.isDerived()) {
+      return;
+    }
+    IResource wrapped = ResourceConverter.convertToResource(referencePoint, resource);
+    if (wrapped == null || !sarosSession.isShared(wrapped)) {
+      return;
+    }
+    if (resource instanceof IFile && wrapped instanceof saros.filesystem.IFile) {
+      IFile file = (IFile) resource;
+      byte[] content = FileUtils.getLocalFileContent(file);
+      String charset = FileUtils.getLocalFileCharset(file);
+      if (content != null && charset != null) {
+        fileActivities.add(
+            new FileActivity(
+                localUser,
+                Type.CREATED,
+                Purpose.ACTIVITY,
+                (saros.filesystem.IFile) wrapped,
+                null,
+                content,
+                charset));
+      }
+    } else if (resource instanceof IContainer && wrapped instanceof IFolder) {
+      folderActivities.add(new FolderCreatedActivity(localUser, (IFolder) wrapped));
+      try {
+        for (org.eclipse.core.resources.IResource member : ((IContainer) resource).members()) {
+          collectIncludedActivities(referencePoint, localUser, member, folderActivities, fileActivities);
+        }
+      } catch (CoreException e) {
+        log.warn("Could not list members of newly included folder " + resource.getFullPath(), e);
+      }
+    }
   }
 
   /** This method is called from Eclipse when changes to resource are detected */

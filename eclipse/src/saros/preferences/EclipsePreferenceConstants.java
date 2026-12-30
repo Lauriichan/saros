@@ -114,4 +114,9 @@ public class EclipsePreferenceConstants {
 
   public static final String SHOW_SELECTIONFILLUP_ANNOTATIONS =
       "editor.annotation.selectionfillup.enabled";
+
+  public static final String ALWAYS_USE_SAROS_COLOR_FOR_SELECTIONS =
+      "ALWAYS_USE_SAROS_COLOR_FOR_SELECTIONS";
+
+  public static final String LOCAL_SELECTION_OVERRIDE_SYNTAX = "LOCAL_SELECTION_OVERRIDE_SYNTAX";
 }

@@ -2,7 +2,7 @@
 
   <name>Saros</name>
 
-  <id>saros</id>
+  <id>saros.private</id>
 
   <description>
     Saros is an Open Source IDE plugin for distributed collaborative software development.
@@ -46,6 +46,9 @@
     <listener
       class="saros.intellij.SarosComponent"
       topic="com.intellij.ide.AppLifecycleListener"/>
+    <listener
+      class="saros.intellij.SarosDynamicPluginListener"
+      topic="com.intellij.ide.plugins.DynamicPluginListener"/>
   </applicationListeners>
 
   <actions>
@@ -56,6 +59,18 @@
       class="saros.intellij.ui.menu.SarosResourceShareGroup">
       <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
     </group>
+    <action id="saros.IncludeInSync"
+      class="saros.intellij.ui.menu.IncludeInSarosSyncAction"
+      text="Add to Session"
+      description="Add this file or folder to the active Saros session">
+      <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+    </action>
+    <action id="saros.ExcludeFromSync"
+      class="saros.intellij.ui.menu.ExcludeFromSarosSyncAction"
+      text="Remove from Session"
+      description="Remove this file or folder from the active Saros session">
+      <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+    </action>
   </actions>
 
   <extensions defaultExtensionNs="com.intellij">
@@ -68,11 +83,18 @@
       displayName="Saros"/>
 
     <toolWindow id="Saros" icon="/icons/saros/saros_misc.png"
-      anchor="bottom" secondary="true"
+      anchor="left" secondary="true"
       factoryClass="saros.intellij.ui.SarosToolWindowFactory"/>
+
+    <toolWindow id="Saros Chat" icon="/icons/saros/saros_misc.png"
+      anchor="bottom" secondary="true"
+      factoryClass="saros.intellij.ui.SarosChatToolWindowFactory"
+      canCloseContents="false"/>
 
     <colorSettingsPage id="saros"
       implementation="saros.intellij.preferences.colors.LocalSarosAnnotationColorsPage"/>
+    <projectViewNodeDecorator
+      implementation="saros.intellij.ui.decorators.SarosProjectViewNodeDecorator"/>
     <additionalTextAttributes scheme="Default" file="/colorSchemes/SarosDefault.xml"/>
     <additionalTextAttributes scheme="Darcula" file="/colorSchemes/SarosDarcula.xml"/>
     <notificationGroup id="sarosNotification" displayType="BALLOON"/>

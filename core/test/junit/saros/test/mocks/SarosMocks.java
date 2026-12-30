@@ -5,6 +5,7 @@ import static org.easymock.EasyMock.createMock;
 import static org.easymock.EasyMock.expect;
 import static org.easymock.EasyMock.replay;
 
+import java.util.Collections;
 import java.util.Optional;
 import saros.net.xmpp.JID;
 import saros.net.xmpp.contact.XMPPContact;
@@ -24,6 +25,7 @@ public class SarosMocks {
    */
   public static XMPPContactsService contactsServiceMockFor(JID jid) {
     XMPPContact contactMock = createMock(XMPPContact.class);
+    expect(contactMock.getBareJid()).andStubReturn(jid.getBareJID());
     expect(contactMock.getSarosJid()).andStubReturn(Optional.of(jid));
     replay(contactMock);
 
@@ -32,6 +34,7 @@ public class SarosMocks {
     contactsServiceMock.addListener(anyObject());
     expect(contactsServiceMock.getContact(anyObject(String.class)))
         .andStubReturn(Optional.of(contactMock));
+    expect(contactsServiceMock.getAllContacts()).andStubReturn(Collections.emptyList());
     replay(contactsServiceMock);
 
     return contactsServiceMock;

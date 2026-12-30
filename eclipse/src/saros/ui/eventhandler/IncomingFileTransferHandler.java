@@ -1,10 +1,12 @@
 package saros.ui.eventhandler;
 
 import java.io.File;
+import org.apache.log4j.Logger;
 import org.eclipse.core.runtime.jobs.Job;
 import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.widgets.FileDialog;
+import saros.editor.annotations.SarosAnnotation;
 import saros.net.xmpp.filetransfer.XMPPFileTransferManager;
 import saros.net.xmpp.filetransfer.XMPPFileTransferRequest;
 import saros.ui.Messages;
@@ -15,9 +17,11 @@ import saros.util.CoreUtils;
 /** Handle incoming File Transfers. */
 public class IncomingFileTransferHandler {
 
+  private static final Logger log = Logger.getLogger(IncomingFileTransferHandler.class);
+
   public IncomingFileTransferHandler(XMPPFileTransferManager transferManager) {
     transferManager.setDefaultHandler(
-        request -> SWTUtils.runSafeSWTAsync(null, () -> handleRequest(request)));
+        request -> SWTUtils.runSafeSWTAsync(log, () -> handleRequest(request)));
   }
 
   // TODO popping up dialogs can create a very bad UX but we have currently no
@@ -29,7 +33,8 @@ public class IncomingFileTransferHandler {
     if (!MessageDialog.openQuestion(
         SWTUtils.getShell(),
         "File Transfer Request",
-        request.getContact().getDisplayableName()
+        SarosAnnotation.resolveDisplayName(
+                request.getContact().getBareJid(), request.getContact().getDisplayableName())
             + " wants to send a file."
             + "\nName: "
             + filename

@@ -1,75 +1,67 @@
 package saros.intellij.ui.wizards.pages;
 
+import com.intellij.ui.IdeBorderFactory;
 import com.intellij.ui.JBColor;
+import com.intellij.ui.SideBorder;
+import com.intellij.ui.components.JBLabel;
+import com.intellij.util.ui.JBUI;
+import com.intellij.util.ui.UIUtil;
+import java.awt.BorderLayout;
 import java.awt.Color;
-import java.awt.FlowLayout;
+import java.awt.Font;
+import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.Icon;
-import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JTextArea;
 import saros.intellij.ui.util.IconManager;
 
-/** Class presents header panel for wizards. */
+/** Theme-aware native IntelliJ header panel for Saros wizards. */
 public class HeaderPanel extends JPanel {
   private JTextArea textMain;
-  private JLabel textTitle;
-  private Color backColor = JBColor.WHITE;
+  private JBLabel textTitle;
 
-  /**
-   * Constructor creates header panel with given title and description
-   *
-   * @param title header title
-   * @param text header description
-   */
   public HeaderPanel(String title, String text) {
     create(title, text);
   }
 
-  /**
-   * Method creates header panel with given title and description
-   *
-   * @param title header title
-   * @param text header description
-   */
   private void create(String title, String text) {
-    setLayout(new FlowLayout());
+    Color bg = UIUtil.getPanelBackground();
+    Color fg = UIUtil.getLabelForeground();
 
-    Icon icon = IconManager.SESSION_INVITATION_ICON;
-    textMain = new JTextArea();
+    setLayout(new BorderLayout(JBUI.scale(12), 0));
+    setBackground(bg);
+    setBorder(
+        JBUI.Borders.compound(
+            IdeBorderFactory.createBorder(SideBorder.BOTTOM),
+            JBUI.Borders.empty(12, 16)));
+
+    textTitle = new JBLabel(convertTextToJLabelHTML(title));
+    textTitle.setForeground(fg);
+    textTitle.setFont(textTitle.getFont().deriveFont(Font.BOLD, textTitle.getFont().getSize2D() + 2f));
+
+    textMain = new JTextArea(text);
     textMain.setEditable(false);
-
-    textTitle = new JLabel();
-    String textConvertedToJLabelHTML = convertTextToJLabelHTML(title);
-
-    JPanel titlePanel = new JPanel();
-    titlePanel.setLayout(new FlowLayout(FlowLayout.LEFT));
-    titlePanel.setBackground(backColor);
-
-    textTitle.setText(textConvertedToJLabelHTML);
-    titlePanel.add(textTitle);
-
-    textMain.setText(text);
-    textMain.setSize(500, 100);
-
+    textMain.setFocusable(false);
+    textMain.setOpaque(false);
+    textMain.setBackground(bg);
+    textMain.setForeground(JBColor.GRAY);
     textMain.setWrapStyleWord(true);
     textMain.setLineWrap(true);
+    textMain.setBorder(JBUI.Borders.empty());
 
     JPanel textPanel = new JPanel();
-
+    textPanel.setOpaque(false);
     textPanel.setLayout(new BoxLayout(textPanel, BoxLayout.Y_AXIS));
-
-    textPanel.add(titlePanel);
+    textPanel.add(textTitle);
+    textPanel.add(Box.createVerticalStrut(JBUI.scale(4)));
     textPanel.add(textMain);
-    textPanel.setBackground(backColor);
 
-    add(textPanel);
+    add(textPanel, BorderLayout.CENTER);
 
-    JLabel lblIcon = new JLabel();
-    lblIcon.setIcon(icon);
-    add(lblIcon);
-
-    setBackground(backColor);
+    Icon icon = IconManager.SESSION_INVITATION_ICON;
+    JBLabel lblIcon = new JBLabel(icon);
+    add(lblIcon, BorderLayout.EAST);
   }
 
   private String convertTextToJLabelHTML(String text) {

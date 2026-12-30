@@ -6,15 +6,20 @@ import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.util.ui.JBUI;
 import java.awt.Dimension;
 import java.awt.Window;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.text.MessageFormat;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -29,13 +34,13 @@ import saros.intellij.editor.ProjectAPI;
 import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.runtime.FilesystemRunner;
 import saros.intellij.ui.Messages;
-import saros.intellij.ui.dialogs.ShareResourcesDialog;
 import saros.intellij.ui.util.NotificationPanel;
 import saros.intellij.ui.widgets.progress.ProgressMonitorAdapter;
 import saros.intellij.ui.wizards.pages.HeaderPanel;
 import saros.intellij.ui.wizards.pages.PageActionListener;
 import saros.intellij.ui.wizards.pages.TextAreaPage;
 import saros.intellij.ui.wizards.pages.referencepointselection.ReferencePointSelectionResult;
+import saros.intellij.ui.wizards.pages.referencepointselection.SelectIncomingResourcesPage;
 import saros.intellij.ui.wizards.pages.referencepointselection.SelectLocalReferencePointRepresentationPage;
 import saros.monitoring.IProgressMonitor;
 import saros.monitoring.NullProgressMonitor;
@@ -77,6 +82,7 @@ public class AddReferencePointToSessionWizard extends Wizard {
 
   public static final String SELECT_REFERENCE_POINT_REPRESENTATION_PAGE_ID =
       "selectReferencePointRepresentation";
+  public static final String INCOMING_RESOURCES_PAGE_ID = "incomingResourcesPage";
   public static final String FILE_LIST_PAGE_ID = "fileListPage";
 
   private final String remoteReferencePointID;
@@ -86,6 +92,7 @@ public class AddReferencePointToSessionWizard extends Wizard {
   private final JID peer;
 
   private boolean triggered = false;
+  private final AtomicBoolean cancelSent = new AtomicBoolean(false);
 
   /** reference point ID => reference point */
   private final Map<String, IReferencePoint> localReferencePoints;
@@ -94,6 +101,7 @@ public class AddReferencePointToSessionWizard extends Wizard {
 
   private final SelectLocalReferencePointRepresentationPage
       selectLocalReferencePointRepresentationPage;
+  private final SelectIncomingResourcesPage incomingResourcesPage;
   private final TextAreaPage modifiedResourcesListPage;
 
   private final PageActionListener selectReferencePointsPageListener =
@@ -224,10 +232,13 @@ public class AddReferencePointToSessionWizard extends Wizard {
           VirtualFile referencePointFile;
 
           try {
+            Path targetPath = Paths.get(baseDirectory.getPath()).resolve(directoryName);
+            Files.createDirectories(targetPath);
             referencePointFile =
-                FilesystemRunner.runWriteAction(
-                    () -> baseDirectory.createChildDirectory(this, directoryName),
-                    ModalityState.defaultModalityState());
+                LocalFileSystem.getInstance().refreshAndFindFileByNioFile(targetPath);
+            if (referencePointFile == null) {
+              throw new IOException("Could not refresh created directory in VFS: " + targetPath);
+            }
 
           } catch (IOException e) {
             log.error(
@@ -250,26 +261,6 @@ public class AddReferencePointToSessionWizard extends Wizard {
                         directoryName,
                         e.getMessage())),
                 Messages.AddReferencePointToSessionWizard_directory_creation_failed_title);
-
-            return;
-          }
-
-          if (ProjectAPI.isExcluded(project, referencePointFile)) {
-            log.warn(
-                "Could not share created directory "
-                    + referencePointFile
-                    + "  as it is excluded from the project scope.");
-
-            cancelNegotiation(
-                "Failed to create local representation of shared root directory "
-                    + remoteReferencePointName);
-
-            NotificationPanel.showError(
-                MessageFormat.format(
-                    Messages.AddReferencePointToSessionWizard_directory_excluded_message,
-                    referencePointFile,
-                    remoteReferencePointName),
-                Messages.AddReferencePointToSessionWizard_directory_excluded_title);
 
             return;
           }
@@ -306,7 +297,9 @@ public class AddReferencePointToSessionWizard extends Wizard {
 
           localReferencePoints.put(remoteReferencePointID, sharedReferencePoint);
 
-          triggerResourceNegotiation();
+          setNextPage(incomingResourcesPage);
+          setTopPanelText(
+              "Choose which files from '" + remoteReferencePointName + "' to synchronize:");
         }
 
         /**
@@ -349,9 +342,9 @@ public class AddReferencePointToSessionWizard extends Wizard {
 
           localReferencePoints.put(remoteReferencePointID, referencePoint);
 
-          prepareResourcesChangedPage(localReferencePoints);
-
-          setTopPanelText(Messages.AddReferencePointToSessionWizard_description_changed_files);
+          setNextPage(incomingResourcesPage);
+          setTopPanelText(
+              "Choose which files from '" + remoteReferencePointName + "' to synchronize:");
         }
 
         /**
@@ -398,15 +391,15 @@ public class AddReferencePointToSessionWizard extends Wizard {
    *     actively canceled by the user
    */
   private void cancelNegotiation(@Nullable final String reason) {
+    if (triggered || !cancelSent.compareAndSet(false, true)) {
+      close();
+      return;
+    }
+    final String effectiveReason = reason != null ? reason : "Invitation declined by user";
     ThreadUtils.runSafeAsync(
+        "CancelResourceNegotiation",
         log,
-        new Runnable() {
-
-          @Override
-          public void run() {
-            negotiation.localCancel(reason, NegotiationTools.CancelOption.NOTIFY_PEER);
-          }
-        });
+        () -> negotiation.localCancel(effectiveReason, NegotiationTools.CancelOption.NOTIFY_PEER));
 
     close();
   }
@@ -464,7 +457,8 @@ public class AddReferencePointToSessionWizard extends Wizard {
     this.negotiation = negotiation;
     this.peer = negotiation.getPeer();
 
-    this.setPreferredSize(new Dimension(650, 535));
+    this.setMinimumSize(JBUI.size(680, 560));
+    this.setPreferredSize(JBUI.size(680, 560));
 
     List<ResourceNegotiationData> data = negotiation.getResourceNegotiationData();
 
@@ -478,6 +472,11 @@ public class AddReferencePointToSessionWizard extends Wizard {
             SELECT_REFERENCE_POINT_REPRESENTATION_PAGE_ID, selectReferencePointsPageListener, data);
 
     registerPage(selectLocalReferencePointRepresentationPage);
+
+    incomingResourcesPage =
+        new SelectIncomingResourcesPage(
+            INCOMING_RESOURCES_PAGE_ID, data, fileListPageListener);
+    registerPage(incomingResourcesPage);
 
     modifiedResourcesListPage =
         new TextAreaPage(
@@ -520,23 +519,20 @@ public class AddReferencePointToSessionWizard extends Wizard {
   private void triggerResourceNegotiation() {
 
     if (triggered) return;
+    setNextPage(null);
 
-    ResourceNegotiationData negotiationData = negotiation.getResourceNegotiationData(remoteReferencePointID);
+    ResourceNegotiationData negotiationData =
+        negotiation.getResourceNegotiationData(remoteReferencePointID);
     IReferencePoint targetRefPoint = localReferencePoints.get(remoteReferencePointID);
-    if (negotiationData != null && targetRefPoint instanceof IntellijReferencePoint) {
-      IntellijReferencePoint intellijRefPoint = (IntellijReferencePoint) targetRefPoint;
-      ShareSelectionFilter filter =
-          ShareResourcesDialog.showForIncomingFileList(
-              project,
-              remoteReferencePointName,
-              negotiationData.getFileList(),
-              Paths.get(intellijRefPoint.getVirtualFile().getPath()));
-      if (filter == null) {
-        cancelNegotiation("Resource selection canceled by user");
-        close();
-        return;
+    Map<String, ShareSelectionFilter> filters = incomingResourcesPage.buildFilters();
+    for (Map.Entry<String, IReferencePoint> entry : localReferencePoints.entrySet()) {
+      IReferencePoint refPoint = entry.getValue();
+      ShareSelectionFilter filter = filters.get(entry.getKey());
+      if (filter != null && refPoint instanceof IntellijReferencePoint) {
+        ShareSelectionRegistry.setFilter(refPoint, filter);
+        ShareSelectionFilter.save(
+            Paths.get(((IntellijReferencePoint) refPoint).getVirtualFile().getPath()), filter);
       }
-      ShareSelectionRegistry.setFilter(targetRefPoint, filter);
     }
 
     triggered = true;
@@ -569,7 +565,9 @@ public class AddReferencePointToSessionWizard extends Wizard {
                     IntellijProjectImporter.configureAfterSync(
                         project,
                         ((IntellijReferencePoint) targetRefPoint).getVirtualFile(),
-                        projectType);
+                        projectType,
+                        selectLocalReferencePointRepresentationPage.getOpenProjectMode(
+                            remoteReferencePointName));
                   }
                   log.info(
                       Messages.AddReferencePointToSessionWizard_negotiation_successful_message);

@@ -53,6 +53,17 @@ buildSrc/.gradle
 # LSP
 lsp/.classpath
 lsp/build
+lsp/lib/
 
 # IntelliJ Platform Gradle Plugin cache
 .intellijPlatform/
+
+# VS Code / VSCodium extension build outputs
+vscode/node_modules/
+vscode/dist/
+vscode/out/
+vscode/server/*.jar
+*.vsix
+
+# Saros local share selection
+.sarosignore

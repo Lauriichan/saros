@@ -9,6 +9,7 @@ import org.eclipse.core.runtime.jobs.Job;
 import org.eclipse.swt.SWT;
 import org.eclipse.ui.progress.IProgressConstants;
 import saros.Saros;
+import saros.editor.annotations.SarosAnnotation;
 import saros.monitoring.ProgressMonitorAdapterFactory;
 import saros.negotiation.AbstractIncomingResourceNegotiation;
 import saros.negotiation.AbstractOutgoingResourceNegotiation;
@@ -308,6 +309,6 @@ public class NegotiationHandler implements INegotiationHandler {
   }
 
   private static String getNickname(JID jid) {
-    return XMPPUtils.getNickname(null, jid, jid.getBase());
+    return SarosAnnotation.resolveDisplayName(jid, XMPPUtils.getNickname(null, jid, jid.getBase()));
   }
 }

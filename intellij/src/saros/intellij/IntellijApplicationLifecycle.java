@@ -31,6 +31,11 @@ public class IntellijApplicationLifecycle extends AbstractContextLifecycle {
     return instance;
   }
 
+  /** Clears the cached lifecycle singleton after stopping it during dynamic plugin unload. */
+  static synchronized void resetForUnload() {
+    instance = null;
+  }
+
   @Override
   protected Collection<IContextFactory> additionalContextFactories() {
     List<IContextFactory> nonCoreFactories = new ArrayList<>();

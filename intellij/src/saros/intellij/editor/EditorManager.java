@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.editor.Caret;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.TextRange;
@@ -892,11 +893,29 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
   public void generateSelection(IFile file, Editor editor, int startOffset, int endOffset) {
 
     if (editor != null) {
+      User localUser = session.getLocalUser();
+
       TextSelection selection =
           EditorAPI.calculateSelectionPosition(editor, startOffset, endOffset);
 
-      fireActivity(new TextSelectionActivity(session.getLocalUser(), selection, file));
+      fireActivity(new TextSelectionActivity(localUser, selection, file));
     }
+  }
+
+  /**
+   * Refreshes the native local selection background color on all shared editors (e.g. after the
+   * user changes their Saros color, highlight tint percentage, or IDE theme).
+   */
+  public void refreshLocalSelectionColors() {
+    refreshLocalSelectionColors(null);
+  }
+
+  /**
+   * Refreshes the native local selection background color on all shared editors, optionally
+   * updating the underlying base color scheme after an IDE theme switch.
+   */
+  public void refreshLocalSelectionColors(@Nullable EditorColorsScheme newBaseScheme) {
+    editorPool.refreshLocalSelectionColors(newBaseScheme);
   }
 
   /**

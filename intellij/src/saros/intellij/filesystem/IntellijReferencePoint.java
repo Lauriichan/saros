@@ -20,7 +20,7 @@ public class IntellijReferencePoint implements IReferencePoint {
   private static final Logger log = Logger.getLogger(IntellijReferencePoint.class);
 
   /** The project instance the reference point is bound to. */
-  private final Project project;
+  private volatile Project project;
 
   /** The virtual file represented by this reference point. */
   private final VirtualFile virtualFile;
@@ -51,6 +51,11 @@ public class IntellijReferencePoint implements IReferencePoint {
   @NotNull
   public Project getProject() {
     return project;
+  }
+
+  /** Rebinds this reference point to a newly opened {@link Project} without ending the session. */
+  public void rebindProject(@NotNull Project newProject) {
+    this.project = newProject;
   }
 
   /**

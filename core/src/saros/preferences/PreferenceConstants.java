@@ -52,5 +52,29 @@ public class PreferenceConstants {
 
   public static final String SESSION_NICKNAME = "session.nickname";
 
+  /** Local display nickname shown in the session tree and chat (defaults to {@code "Me"}). */
+  public static final String LOCAL_NICKNAME = "local.nickname";
+
+  /** Editor highlight tint strength in percent ({@code 10..100}, default {@code 60}). */
+  public static final String HIGHLIGHT_TINT_PERCENT = "highlight.tint.percent";
+
+  /** Per-IDE default XMPP account JID ({@code username@domain}), overriding shared {@code config.dat}. */
+  public static final String DEFAULT_ACCOUNT_JID = "DEFAULT_ACCOUNT_JID";
+
+  /** Encoded map of local per-JID nickname overrides (no XMPP friend request required). */
+  public static final String REMOTE_NICKNAMES = "REMOTE_NICKNAMES";
+
+  /** Optional custom audio file path for outgoing chat message notifications. */
+  public static final String SOUND_FILE_MESSAGE_SENT = "sound.file.message.sent";
+
+  /** Optional custom audio file path for incoming chat message notifications. */
+  public static final String SOUND_FILE_MESSAGE_RECEIVED = "sound.file.message.received";
+
+  /** Optional custom audio file path for contact-online notifications. */
+  public static final String SOUND_FILE_CONTACT_ONLINE = "sound.file.contact.online";
+
+  /** Optional custom audio file path for contact-offline notifications. */
+  public static final String SOUND_FILE_CONTACT_OFFLINE = "sound.file.contact.offline";
+
   public static final String INSTANT_SESSION_START_PREFERRED = "instant_session_start_preferred";
 }

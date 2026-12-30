@@ -10,6 +10,7 @@ import org.eclipse.jface.wizard.Wizard;
 import org.eclipse.jface.wizard.WizardDialog;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Shell;
+import saros.editor.annotations.SarosAnnotation;
 import saros.monitoring.ProgressMonitorAdapterFactory;
 import saros.negotiation.CancelListener;
 import saros.negotiation.IncomingSessionNegotiation;
@@ -256,6 +257,6 @@ public class JoinSessionWizard extends Wizard {
   }
 
   private static String getNickname(JID jid) {
-    return XMPPUtils.getNickname(null, jid, jid.getBase());
+    return SarosAnnotation.resolveDisplayName(jid, XMPPUtils.getNickname(null, jid, jid.getBase()));
   }
 }

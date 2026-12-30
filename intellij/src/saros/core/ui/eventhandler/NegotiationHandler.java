@@ -91,8 +91,12 @@ public class NegotiationHandler implements INegotiationHandler {
 
     EDTExecutor.invokeLater(
         () -> {
+          java.awt.Point prevLocation = JoinSessionWizard.consumeActiveWizardLocation(negotiation);
           AddReferencePointToSessionWizard wizard =
               new AddReferencePointToSessionWizard(project, getWindow(project), negotiation);
+          if (prevLocation != null) {
+            wizard.setLocation(prevLocation);
+          }
 
           wizard.open();
         },
@@ -145,9 +149,8 @@ public class NegotiationHandler implements INegotiationHandler {
           case OK:
             break;
           case REMOTE_CANCEL:
-            message =
-                MessageFormat.format(
-                    Messages.NegotiationHandler_session_remote_cancel_message, peer);
+            String peerName = getNickname(new JID(peer));
+            message = peerName + " declined the session invitation.";
 
             NotificationPanel.showInformation(
                 message, Messages.NegotiationHandler_session_remote_cancel_title);

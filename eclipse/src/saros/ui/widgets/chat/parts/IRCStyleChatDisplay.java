@@ -1,42 +1,74 @@
 package saros.ui.widgets.chat.parts;
 
 import java.net.URL;
-import java.text.DateFormat;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Date;
-import java.util.Iterator;
 import java.util.List;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.StyleRange;
 import org.eclipse.swt.custom.StyledText;
 import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.Point;
+import org.eclipse.swt.graphics.RGB;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Composite;
-import org.eclipse.swt.widgets.Event;
-import org.eclipse.swt.widgets.Listener;
+import org.eclipse.swt.widgets.Control;
+import org.eclipse.swt.widgets.Display;
+import saros.editor.annotations.SarosAnnotation;
+import saros.net.xmpp.JID;
 import saros.ui.util.SWTUtils;
 import saros.ui.widgets.chat.events.IChatDisplayListener;
 
-/** This composite displays a chat conversation between users. */
+/**
+ * Compact, theme-aware chat display rendering messages in the unified Saros format with
+ * luminance-guaranteed contrast on both Dark and Light Eclipse themes:
+ *
+ * <ul>
+ *   <li>Normal messages: {@code [Today HH:mm] boldColoredName: message}
+ *   <li>System messages: {@code [Today HH:mm] italic muted system message}
+ * </ul>
+ */
 public class IRCStyleChatDisplay extends Composite implements IChatDisplay {
 
-  private final DateFormat dateFormatter = DateFormat.getTimeInstance(DateFormat.SHORT);
+  private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
+  private static final DateTimeFormatter DATE_FORMATTER =
+      DateTimeFormatter.ofPattern("dd.MM.yyyy");
+
+  static final RGB DARK_BG_RGB = new RGB(45, 45, 48);
+  static final RGB DARK_BODY_FG_RGB = new RGB(224, 224, 224);
+  static final RGB DARK_MUTED_FG_RGB = new RGB(148, 148, 148);
+
+  static final RGB LIGHT_BG_RGB = new RGB(255, 255, 255);
+  static final RGB LIGHT_BODY_FG_RGB = new RGB(30, 30, 30);
+  static final RGB LIGHT_MUTED_FG_RGB = new RGB(115, 115, 115);
 
   private final StyledText display;
+  private final List<ChatEntry> entries = new ArrayList<>();
 
-  private boolean appendLineBreak = false;
+  private Color bgColor;
+  private Color bodyFgColor;
+  private Color mutedFgColor;
 
-  private int decorationOffsetStart = 0;
+  private static final class ChatEntry {
+    final boolean system;
+    final Object entity;
+    String name;
+    final String message;
+    final Date time;
+    Color color;
 
-  private static class WordLocation {
-
-    public final int offset;
-    public final int length;
-
-    public WordLocation(final int offset, final int length) {
-      this.offset = offset;
-      this.length = length;
+    ChatEntry(boolean system, Object entity, String name, String message, Date time, Color color) {
+      this.system = system;
+      this.entity = entity;
+      this.name = name != null ? name : "";
+      this.message = message != null ? message : "";
+      this.time = time != null ? time : new Date();
+      this.color = color;
     }
   }
 
@@ -53,17 +85,104 @@ public class IRCStyleChatDisplay extends Composite implements IChatDisplay {
                 | SWT.WRAP
                 | SWT.V_SCROLL
                 | (style & SWT.BORDER));
+    display.setMargins(8, 8, 8, 8);
+    display.setLineSpacing(3);
 
+    refreshPalette();
     addListener(
-        SWT.Activate,
-        new Listener() {
-          @Override
-          public void handleEvent(Event e) {
-            display.setFocus();
-          }
+        SWT.Skin,
+        e -> {
+          refreshPalette();
+          rebuild();
         });
+    getDisplay()
+        .asyncExec(
+            () -> {
+              if (!isDisposed()) {
+                refreshPalette();
+                rebuild();
+              }
+            });
+    addDisposeListener(e -> disposePalette());
 
+    addListener(SWT.Activate, e -> display.setFocus());
     addHyperLinkListener(display);
+  }
+
+  /**
+   * Detects whether the nearest {@link CTabFolder} (or styled ancestor) uses a dark background
+   * based on perceptual luminance.
+   */
+  public static boolean isDarkTheme(final Control control) {
+    if (control == null || control.isDisposed()) {
+      return false;
+    }
+    Composite tabFolder = null;
+    Composite cursor = control.getParent();
+    while (cursor != null && !cursor.isDisposed()) {
+      if (cursor instanceof CTabFolder) {
+        tabFolder = cursor;
+        break;
+      }
+      cursor = cursor.getParent();
+    }
+    Composite source = tabFolder != null ? tabFolder : control.getParent();
+    while (source != null && !source.isDisposed()) {
+      Color bg = source.getBackground();
+      if (bg != null && !bg.isDisposed()) {
+        RGB rgb = bg.getRGB();
+        return (0.299 * rgb.red + 0.587 * rgb.green + 0.114 * rgb.blue) < 128.0;
+      }
+      source = source.getParent();
+    }
+    return false;
+  }
+
+  /**
+   * Applies consistent, luminance-guaranteed background and foreground colors onto dynamically
+   * created SWT controls so Session Chat and every 1-on-1 Contact Chat match cleanly on both Dark
+   * and Light Eclipse themes.
+   */
+  public static void applyThemeColors(final Control target) {
+    if (target == null || target.isDisposed()) {
+      return;
+    }
+    boolean dark = isDarkTheme(target);
+    Display disp = target.getDisplay();
+    Color bg = new Color(disp, dark ? DARK_BG_RGB : LIGHT_BG_RGB);
+    Color fg = new Color(disp, dark ? DARK_BODY_FG_RGB : LIGHT_BODY_FG_RGB);
+    target.setBackground(bg);
+    target.setForeground(fg);
+    target.addDisposeListener(
+        e -> {
+          if (!bg.isDisposed()) bg.dispose();
+          if (!fg.isDisposed()) fg.dispose();
+        });
+  }
+
+  private void refreshPalette() {
+    if (isDisposed() || display.isDisposed()) {
+      return;
+    }
+    disposePalette();
+    boolean dark = isDarkTheme(this);
+    Display disp = display.getDisplay();
+    bgColor = new Color(disp, dark ? DARK_BG_RGB : LIGHT_BG_RGB);
+    bodyFgColor = new Color(disp, dark ? DARK_BODY_FG_RGB : LIGHT_BODY_FG_RGB);
+    mutedFgColor = new Color(disp, dark ? DARK_MUTED_FG_RGB : LIGHT_MUTED_FG_RGB);
+
+    super.setBackground(bgColor);
+    display.setBackground(bgColor);
+    display.setForeground(bodyFgColor);
+  }
+
+  private void disposePalette() {
+    if (bgColor != null && !bgColor.isDisposed()) bgColor.dispose();
+    if (bodyFgColor != null && !bodyFgColor.isDisposed()) bodyFgColor.dispose();
+    if (mutedFgColor != null && !mutedFgColor.isDisposed()) mutedFgColor.dispose();
+    bgColor = null;
+    bodyFgColor = null;
+    mutedFgColor = null;
   }
 
   @Override
@@ -83,166 +202,231 @@ public class IRCStyleChatDisplay extends Composite implements IChatDisplay {
       final String message,
       final Date time,
       final Color color) {
+    ChatEntry entry = new ChatEntry(false, entity, name, message, time, color);
+    entries.add(entry);
+    appendEntry(entry, entries.size() > 1);
+    scrollToBottom();
+  }
 
-    if (!appendLineBreak) appendLineBreak = true;
-    else display.append("\n");
-
-    display.append("[" + dateFormatter.format(time) + "] ");
-    display.append("<" + name + "> " + message);
-    decorateContent();
-
-    display.setTopIndex(display.getLineCount() - 1);
+  @Override
+  public void addSystemMessage(final String message, final Date time) {
+    ChatEntry entry = new ChatEntry(true, null, "", message, time, null);
+    entries.add(entry);
+    appendEntry(entry, entries.size() > 1);
+    scrollToBottom();
   }
 
   @Override
   public void clear() {
-    // NOP
+    entries.clear();
+    if (!display.isDisposed()) {
+      display.setText("");
+    }
   }
 
   @Override
   public void updateEntityName(final Object entity, final String name) {
-    // NOP
+    if (entity == null || name == null) {
+      return;
+    }
+    boolean changed = false;
+    for (ChatEntry entry : entries) {
+      if (!entry.system && entity.equals(entry.entity) && !name.equals(entry.name)) {
+        entry.name = name;
+        changed = true;
+      }
+    }
+    if (changed) {
+      rebuild();
+    }
   }
 
   @Override
   public void updateEntityColor(final Object entity, final Color color) {
-    // NOP
+    if (entity == null) {
+      return;
+    }
+    boolean changed = false;
+    for (ChatEntry entry : entries) {
+      if (!entry.system && entity.equals(entry.entity)) {
+        entry.color = color;
+        changed = true;
+      }
+    }
+    if (changed) {
+      rebuild();
+    }
   }
 
-  // TODO duplicate code, see ChatLine class
+  /** Rebuilds chat entries so updated names, colors, or disambiguation suffixes appear live. */
+  public void refresh() {
+    rebuild();
+  }
+
+  private void rebuild() {
+    if (display.isDisposed()) {
+      return;
+    }
+    display.setText("");
+    for (int i = 0; i < entries.size(); i++) {
+      appendEntry(entries.get(i), i > 0);
+    }
+    scrollToBottom();
+  }
+
+  private void appendEntry(final ChatEntry entry, final boolean prependNewline) {
+    if (display.isDisposed()) {
+      return;
+    }
+    if (mutedFgColor == null || mutedFgColor.isDisposed()) {
+      refreshPalette();
+    }
+
+    if (prependNewline) {
+      display.append("\n");
+    }
+
+    int lineStart = display.getCharCount();
+    String timestamp = formatTimestamp(entry.time);
+    display.append(timestamp);
+    StyleRange tsStyle = new StyleRange();
+    tsStyle.start = lineStart;
+    tsStyle.length = timestamp.length();
+    tsStyle.foreground = mutedFgColor;
+    display.setStyleRange(tsStyle);
+
+    if (entry.system) {
+      int msgStart = display.getCharCount();
+      display.append(entry.message);
+      StyleRange sysStyle = new StyleRange();
+      sysStyle.start = msgStart;
+      sysStyle.length = entry.message.length();
+      sysStyle.foreground = mutedFgColor;
+      sysStyle.fontStyle = SWT.ITALIC;
+      display.setStyleRange(sysStyle);
+      return;
+    }
+
+    int senderStart = display.getCharCount();
+    String senderName = entry.name;
+    String disambigSuffix =
+        entry.entity instanceof JID
+            ? SarosAnnotation.resolveDisambiguationSuffix((JID) entry.entity)
+            : "";
+    Color senderColor =
+        (entry.color != null && !entry.color.isDisposed()) ? entry.color : bodyFgColor;
+    display.append(senderName);
+    StyleRange senderStyle = new StyleRange();
+    senderStyle.start = senderStart;
+    senderStyle.length = senderName.length();
+    senderStyle.fontStyle = SWT.BOLD;
+    senderStyle.foreground = senderColor;
+    display.setStyleRange(senderStyle);
+
+    if (!disambigSuffix.isEmpty()) {
+      int suffixStart = display.getCharCount();
+      String suffixText = " " + disambigSuffix;
+      display.append(suffixText);
+      StyleRange suffixStyle = new StyleRange();
+      suffixStyle.start = suffixStart;
+      suffixStyle.length = suffixText.length();
+      suffixStyle.foreground = mutedFgColor;
+      display.setStyleRange(suffixStyle);
+    }
+
+    int colonStart = display.getCharCount();
+    display.append(": ");
+    StyleRange colonStyle = new StyleRange();
+    colonStyle.start = colonStart;
+    colonStyle.length = 2;
+    colonStyle.fontStyle = SWT.BOLD;
+    colonStyle.foreground = senderColor;
+    display.setStyleRange(colonStyle);
+
+    int bodyStart = display.getCharCount();
+    display.append(entry.message);
+    if (!entry.message.isEmpty()) {
+      StyleRange bodyStyle = new StyleRange();
+      bodyStyle.start = bodyStart;
+      bodyStyle.length = entry.message.length();
+      bodyStyle.foreground = bodyFgColor;
+      display.setStyleRange(bodyStyle);
+    }
+    decorateLinks(bodyStart, entry.message);
+  }
+
+  static String formatTimestamp(final Date date) {
+    Date safe = date != null ? date : new Date();
+    ZoneId zone = ZoneId.systemDefault();
+    ZonedDateTime zdt = safe.toInstant().atZone(zone);
+    LocalDate msgDate = zdt.toLocalDate();
+    LocalDate today = LocalDate.now(zone);
+    String time = TIME_FORMATTER.format(zdt);
+    if (msgDate.equals(today)) {
+      return "[Today " + time + "] ";
+    }
+    if (msgDate.equals(today.minusDays(1))) {
+      return "[Yesterday " + time + "] ";
+    }
+    return "[" + DATE_FORMATTER.format(msgDate) + " " + time + "] ";
+  }
+
+  private void scrollToBottom() {
+    if (!display.isDisposed()) {
+      display.setTopIndex(Math.max(0, display.getLineCount() - 1));
+    }
+  }
+
+  private void decorateLinks(final int bodyStart, final String content) {
+    int idx = 0;
+    int len = content.length();
+    while (idx < len) {
+      while (idx < len && Character.isWhitespace(content.charAt(idx))) {
+        idx++;
+      }
+      int start = idx;
+      while (idx < len && !Character.isWhitespace(content.charAt(idx))) {
+        idx++;
+      }
+      if (idx > start) {
+        String word = content.substring(start, idx);
+        if (isValidURL(word)) {
+          StyleRange style = new StyleRange();
+          style.start = bodyStart + start;
+          style.length = word.length();
+          style.underline = true;
+          style.underlineStyle = SWT.UNDERLINE_LINK;
+          style.foreground = bodyFgColor;
+          style.data = word;
+          display.setStyleRange(style);
+        }
+      }
+    }
+  }
+
   private void addHyperLinkListener(final StyledText text) {
     text.addListener(
         SWT.MouseDown,
-        new Listener() {
-          @Override
-          public void handleEvent(Event event) {
-            try {
-
-              int offset = text.getOffsetAtLocation(new Point(event.x, event.y));
-
-              StyleRange style = text.getStyleRangeAtOffset(offset);
-              if (style != null && style.underline && style.underlineStyle == SWT.UNDERLINE_LINK) {
-                String url = (String) style.data;
-                SWTUtils.openInternalBrowser(url, url);
-              }
-            } catch (IllegalArgumentException e) {
-              // no character under event.x, event.y
+        event -> {
+          try {
+            int offset = text.getOffsetAtLocation(new Point(event.x, event.y));
+            StyleRange style = text.getStyleRangeAtOffset(offset);
+            if (style != null && style.underline && style.underlineStyle == SWT.UNDERLINE_LINK) {
+              String url = (String) style.data;
+              SWTUtils.openInternalBrowser(url, url);
             }
+          } catch (IllegalArgumentException e) {
+            // No character under click position
           }
         });
   }
 
-  /**
-   * Decorates the content of the chat display. This method keeps tracks of the already decorated
-   * content and will only decorate content that was not decorated before, i.e text that was
-   * appended using {@link StyledText#append(String)}
-   */
-  private void decorateContent() {
-
-    final int contentLenght = display.getCharCount();
-
-    if (decorationOffsetStart >= contentLenght) {
-      decorationOffsetStart = contentLenght;
-      return;
-    }
-
-    final String content = display.getText(decorationOffsetStart, contentLenght - 1);
-
-    final List<WordLocation> wordLocations = getWordLocations(content);
-
-    for (final Iterator<WordLocation> it = wordLocations.iterator(); it.hasNext(); ) {
-
-      WordLocation wordLocation = it.next();
-
-      String word =
-          content.substring(wordLocation.offset, wordLocation.offset + wordLocation.length);
-
-      if (!isValidURL(word)) it.remove();
-    }
-
-    if (wordLocations.isEmpty()) return;
-
-    final StyleRange[] styles = new StyleRange[wordLocations.size()];
-
-    final int[] ranges = new int[wordLocations.size() * 2];
-
-    int rangeIdx = 0, styleIdx = 0;
-
-    for (final WordLocation wordLocation : wordLocations) {
-      ranges[rangeIdx++] = wordLocation.offset + decorationOffsetStart;
-      ranges[rangeIdx++] = wordLocation.length;
-
-      StyleRange style = new StyleRange();
-      style.underline = true;
-      style.underlineStyle = SWT.UNDERLINE_LINK;
-      style.data =
-          content.substring(wordLocation.offset, wordLocation.offset + wordLocation.length);
-      styles[styleIdx++] = style;
-    }
-
-    if (styles.length > 0) {
-      display.setStyleRanges(
-          decorationOffsetStart, contentLenght - decorationOffsetStart, ranges, styles);
-    }
-
-    decorationOffsetStart = contentLenght;
-  }
-
-  // TODO duplicate code, see ChatLine class
-  /**
-   * Returns a list of {@linkplain WordLocation word locations} for the given text. Each word
-   * location will contain the offset (0 based) indicating the start inside the text and its length.
-   * A word is considered to not contain any whitespace characters and its length is greater or
-   * equal to 1. This method <b>offers no support</b> for escaping whitespace characters.
-   *
-   * <pre>
-   * Example: " foo bar" (without quotes) will return the word locations
-   * 1, 3
-   * 5, 3
-   * </pre>
-   *
-   * @param text the text to be searched
-   * @return list of {@linkplain WordLocation word locations} containing the offset and length of
-   *     each word
-   * @see Character#isWhitespace(char)
-   */
-  private static List<WordLocation> getWordLocations(final String text) {
-
-    final List<WordLocation> locations = new ArrayList<WordLocation>();
-
-    int startIdx = 0, currentIdx = 0;
-
-    for (final Character c : text.toCharArray()) {
-      if (Character.isWhitespace(c)) {
-
-        if (currentIdx > startIdx) locations.add(new WordLocation(startIdx, currentIdx - startIdx));
-
-        startIdx = currentIdx + 1;
-      }
-
-      currentIdx++;
-    }
-
-    if (currentIdx > startIdx) locations.add(new WordLocation(startIdx, currentIdx - startIdx));
-
-    return locations;
-  }
-
-  // TODO duplicate code, see ChatLine class
   private boolean isValidURL(final String urlString) {
     try {
       final URL url = new URL(urlString);
-      /*
-       * spec does not say anything about null but it seems some JVM
-       * distr. return null
-       */
       final String host = url.getHost();
       return host != null && !host.isEmpty();
     } catch (Exception e) {
-      /*
-       * ignore just return false as a non decorated message is still
-       * better than no message at all
-       */
       return false;
     }
   }

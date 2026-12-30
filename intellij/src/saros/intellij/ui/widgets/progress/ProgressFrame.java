@@ -1,76 +1,76 @@
 package saros.intellij.ui.widgets.progress;
 
 import com.intellij.openapi.wm.WindowManager;
-import java.awt.Container;
+import com.intellij.ui.components.JBLabel;
+import com.intellij.util.ui.JBUI;
+import com.intellij.util.ui.UIUtil;
+import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import javax.swing.JButton;
 import javax.swing.JFrame;
-import javax.swing.JLabel;
+import javax.swing.JPanel;
 import javax.swing.JProgressBar;
+import javax.swing.WindowConstants;
 import saros.SarosPluginContext;
 import saros.intellij.ui.util.UIProjectUtils;
 import saros.monitoring.IProgressMonitor;
 import saros.repackaged.picocontainer.annotations.Inject;
 
-/** Creates independent progress monitor window */
-// todo: use saros.monitoring.IProgressMonitor in all Intellij classes
+/** Theme-aware progress monitor window matching IntelliJ's active Look &amp; Feel. */
 public class ProgressFrame implements IProgressMonitor {
 
   private static final String TITLE = "Progress monitor";
   private static final String BUTTON_CANCEL = "Cancel";
 
-  private MonitorProgressBar monitorProgressBar;
+  private final MonitorProgressBar monitorProgressBar;
 
   @Inject private UIProjectUtils projectUtils;
 
-  private JFrame frmMain;
+  private final JFrame frmMain;
 
-  /** Constructor with default title */
   public ProgressFrame() {
     this(TITLE);
   }
 
-  /**
-   * Constructor with explicit title
-   *
-   * @param title dialog title
-   */
   public ProgressFrame(String title) {
     SarosPluginContext.initComponent(this);
 
     frmMain = new JFrame(title);
-    frmMain.setSize(460, 160);
-    frmMain.setMinimumSize(new Dimension(460, 160));
+    frmMain.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+    frmMain.setResizable(false);
+
+    JPanel root = new JPanel(new BorderLayout(0, JBUI.scale(10)));
+    root.setBackground(UIUtil.getPanelBackground());
+    root.setBorder(JBUI.Borders.empty(14, 18));
+
+    JBLabel infoLabel = new JBLabel(title);
+    infoLabel.setForeground(UIUtil.getLabelForeground());
+
+    JProgressBar progressBar =
+        new JProgressBar(MonitorProgressBar.MIN_VALUE, MonitorProgressBar.MAX_VALUE);
+    progressBar.setPreferredSize(new Dimension(JBUI.scale(420), JBUI.scale(20)));
+    monitorProgressBar = new MonitorProgressBar(progressBar, infoLabel);
+
+    JButton btnCancel = new JButton(BUTTON_CANCEL);
+    btnCancel.addActionListener(actionEvent -> setCanceled(true));
+    JPanel buttonRow = new JPanel(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+    buttonRow.setOpaque(false);
+    buttonRow.add(btnCancel);
+
+    root.add(infoLabel, BorderLayout.NORTH);
+    root.add(progressBar, BorderLayout.CENTER);
+    root.add(buttonRow, BorderLayout.SOUTH);
+
+    frmMain.setContentPane(root);
+    frmMain.setMinimumSize(new Dimension(JBUI.scale(460), JBUI.scale(140)));
+    frmMain.pack();
 
     projectUtils.runWithProject(
         project -> frmMain.setLocationRelativeTo(WindowManager.getInstance().getFrame(project)));
 
-    Container pane = frmMain.getContentPane();
-    pane.setLayout(null);
-
-    frmMain.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-
-    JButton btnCancel = new JButton(BUTTON_CANCEL);
-    btnCancel.addActionListener(actionEvent -> setCanceled(true));
-
-    JProgressBar progressBar =
-        new JProgressBar(MonitorProgressBar.MIN_VALUE, MonitorProgressBar.MAX_VALUE);
-    JLabel infoLabel = new JLabel(title);
-    monitorProgressBar = new MonitorProgressBar(progressBar, infoLabel);
-
-    pane.add(infoLabel);
-    pane.add(btnCancel);
-
-    pane.add(progressBar);
-
-    infoLabel.setBounds(20, 18, 420, 22);
-    progressBar.setBounds(20, 52, 420, 22);
-    btnCancel.setBounds(180, 90, 100, 28);
-
-    frmMain.setResizable(false);
     frmMain.setVisible(true);
-
-    this.frmMain.repaint();
+    frmMain.repaint();
   }
 
   @Override
@@ -109,7 +109,6 @@ public class ProgressFrame implements IProgressMonitor {
     monitorProgressBar.beginTask(name, size);
   }
 
-  /** @param finishListener FinishListener */
   public void setFinishListener(MonitorProgressBar.FinishListener finishListener) {
     monitorProgressBar.setFinishListener(finishListener);
   }

@@ -233,6 +233,12 @@ public class ContainerContext implements IContainerContext {
     File sarosDataDir = new File(homeDirectory, SAROS_DATA_DIRECTORY);
     File accountFile = new File(sarosDataDir, SAROS_XMPP_ACCOUNT_FILE);
 
+    saros.preferences.IPreferenceStore prefStore =
+        container.getComponent(saros.preferences.IPreferenceStore.class);
+    if (prefStore != null) {
+      store.setPreferenceStore(prefStore);
+    }
+
     store.setAccountFile(accountFile, System.getProperty("user.name"));
   }
 

@@ -16,7 +16,6 @@ import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Group;
 import org.eclipse.swt.widgets.Label;
 import org.eclipse.swt.widgets.Listener;
-import org.eclipse.swt.widgets.Text;
 import saros.SarosPluginContext;
 import saros.net.upnp.IUPnPService;
 import saros.preferences.Preferences;
@@ -54,8 +53,6 @@ public class ConfigurationSettingsWizardPage extends WizardPage {
   protected Label gatewayInfo;
 
   protected Button autoConnectButton;
-  protected Button skypeUsageButton;
-  protected Text skypeUsernameText;
 
   protected Button statisticSubmissionButton;
   protected Button errorLogSubmissionButton;
@@ -134,45 +131,12 @@ public class ConfigurationSettingsWizardPage extends WizardPage {
     gatewayInfo = new Label(comboCompo, SWT.NONE);
     gatewayInfo.setEnabled(false);
 
-    /*
-     * separator
-     */
-    new Label(leftColumn, SWT.SEPARATOR | SWT.HORIZONTAL)
-        .setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
-
-    /*
-     * skype
-     */
-    Composite skypeComposite =
-        new IllustratedComposite(leftColumn, SWT.TOP, ImageManager.ELCL_CONTACT_SKYPE_CALL);
-    skypeComposite.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, true));
-    skypeComposite.setLayout(LayoutUtils.createGridLayout(2, false, 0, 5));
-    skypeComposite.setBackgroundMode(SWT.INHERIT_NONE);
-
-    Label skypeLabel = new Label(skypeComposite, SWT.WRAP);
-    skypeLabel.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false, 2, 1));
-    skypeLabel.setText(saros.ui.Messages.ConfigurationSettingsWizardPage_label_skype);
-
-    Composite skypeUsageComposite = new Composite(skypeComposite, SWT.NONE);
-    skypeUsageComposite.setLayoutData(new GridData(SWT.BEGINNING, SWT.CENTER, false, false));
-    skypeUsageComposite.setLayout(LayoutUtils.createGridLayout(2, false, 0, 5));
-
-    this.skypeUsageButton = new Button(skypeUsageComposite, SWT.CHECK);
-    this.skypeUsageButton.setText(saros.ui.Messages.ConfigurationSettingsWizardPage_yes_use);
-
-    this.skypeUsernameText = new Text(skypeComposite, SWT.BORDER);
-    this.skypeUsernameText.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
-
     return leftColumn;
   }
 
   protected void setInitialValues() {
     this.autoConnectButton.setSelection(preferences.isAutoConnecting());
     this.setupPortmappingButton.setSelection(preferences.isAutoPortmappingEnabled());
-
-    String skypeUsername = preferences.getSkypeUserName();
-    this.skypeUsageButton.setSelection(!skypeUsername.isEmpty());
-    this.skypeUsernameText.setText(skypeUsername);
   }
 
   protected void hookListeners() {
@@ -184,21 +148,10 @@ public class ConfigurationSettingsWizardPage extends WizardPage {
           }
         });
 
-    this.skypeUsageButton.addSelectionListener(
-        new SelectionAdapter() {
-          @Override
-          public void widgetSelected(SelectionEvent e) {
-            skypeUsernameText.setEnabled(skypeUsageButton.getSelection());
-            if (skypeUsageButton.getSelection()) skypeUsernameText.setFocus();
-          }
-        });
-
     Listener listener = e -> updatePageCompletion();
 
     this.autoConnectButton.addListener(SWT.Selection, listener);
     this.setupPortmappingButton.addListener(SWT.Selection, listener);
-    this.skypeUsageButton.addListener(SWT.Selection, listener);
-    this.skypeUsernameText.addListener(SWT.Modify, listener);
   }
 
   protected void updateGatewaysComboEnablement() {
@@ -241,11 +194,6 @@ public class ConfigurationSettingsWizardPage extends WizardPage {
   }
 
   protected void updatePageCompletion() {
-    if (skypeUsageButton.getSelection() && skypeUsernameText.getText().trim().isEmpty()) {
-      setPageComplete(false);
-      return;
-    }
-
     setPageComplete(true);
   }
 
@@ -265,14 +213,6 @@ public class ConfigurationSettingsWizardPage extends WizardPage {
       }
     }
     return null;
-  }
-
-  public boolean isSkypeUsage() {
-    return this.skypeUsageButton.getSelection();
-  }
-
-  public String getSkypeUsername() {
-    return this.skypeUsernameText.getText();
   }
 
   /**

@@ -18,6 +18,13 @@
            id="saros.ui.views.SarosView"
            name="Saros">
      </view>
+     <view
+           category="saros.Saros"
+           class="saros.ui.views.SarosChatView"
+           icon="icons/view16/chat_misc.png"
+           id="saros.ui.views.SarosChatView"
+           name="Saros Chat">
+     </view>
    </extension>
    <extension
          point="org.eclipse.ui.perspectiveExtensions">
@@ -27,6 +34,12 @@
                ratio="0.5"
                relationship="right"
                relative="org.eclipse.ui.views.TaskList">
+         </view>
+         <view
+               id="saros.ui.views.SarosChatView"
+               ratio="0.6"
+               relationship="right"
+               relative="saros.ui.views.SarosView">
          </view>
       </perspectiveExtension>
    </extension>
@@ -61,28 +74,6 @@
             class="saros.ui.preference_pages.GeneralPreferencePage"
             id="saros.preferences"
             name="Saros"/>
-      <page
-            category="saros.preferences"
-            class="saros.ui.preference_pages.AdvancedPreferencePage"
-            id="saros.preferences.advanced"
-            name="Advanced"/>
-      <page
-            category="saros.preferences"
-            class="saros.ui.preference_pages.NetworkPreferencePage"
-            id="saros.preferences.network"
-            name="Network"/>
-      <page
-            category="saros.preferences"
-            class="saros.ui.preference_pages.CommunicationPreferencePage"
-            id="saros.preferences.communication"
-            name="Communication">
-      </page>
-      <page
-              category="saros.preferences"
-              class="saros.ui.preference_pages.PersonalizationPreferencePage"
-              id="saros.preferences.personalization"
-              name="Personalization">
-      </page>
    </extension>
    <extension
          point="org.eclipse.core.runtime.preferences">
@@ -541,6 +532,16 @@
             id="saros.ui.commands.SessionAddSelectedContacts"
             name="Add to Saros Session">
       </command>
+      <command
+            categoryId="org.eclipse.ui.category.project"
+            id="saros.ui.commands.IncludeInSarosSync"
+            name="Add to Session">
+      </command>
+      <command
+            categoryId="org.eclipse.ui.category.project"
+            id="saros.ui.commands.ExcludeFromSarosSync"
+            name="Remove from Session">
+      </command>
    </extension>
    <extension
          point="org.eclipse.ui.handlers">
@@ -682,6 +683,74 @@
                </not>
             </and>
          </activeWhen>
+      </handler>
+      <handler
+            class="saros.ui.command_handlers.IncludeInSarosSyncHandler"
+            commandId="saros.ui.commands.IncludeInSarosSync">
+         <activeWhen>
+            <and>
+               <reference
+                     definitionId="saros.ui.definitions.isSarosSessionRunning">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesSelected">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesInsideSharedReferencePoint">
+               </reference>
+            </and>
+         </activeWhen>
+         <enabledWhen>
+            <and>
+               <reference
+                     definitionId="saros.ui.definitions.isSarosSessionRunning">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesSelected">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesInsideSharedReferencePoint">
+               </reference>
+               <not>
+                  <reference
+                        definitionId="saros.ui.definitions.resourcesSelectedInSarosSession">
+                  </reference>
+               </not>
+            </and>
+         </enabledWhen>
+      </handler>
+      <handler
+            class="saros.ui.command_handlers.ExcludeFromSarosSyncHandler"
+            commandId="saros.ui.commands.ExcludeFromSarosSync">
+         <activeWhen>
+            <and>
+               <reference
+                     definitionId="saros.ui.definitions.isSarosSessionRunning">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesSelected">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesInsideSharedReferencePoint">
+               </reference>
+            </and>
+         </activeWhen>
+         <enabledWhen>
+            <and>
+               <reference
+                     definitionId="saros.ui.definitions.isSarosSessionRunning">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesSelected">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesInsideSharedReferencePoint">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.resourcesSelectedInSarosSession">
+               </reference>
+            </and>
+         </enabledWhen>
       </handler>
    </extension>
    <extension
@@ -1011,6 +1080,48 @@
                   </and>
                </visibleWhen>
             </command>
+            <command
+                  commandId="saros.ui.commands.IncludeInSarosSync"
+                  icon="icons/elcl16/session_add_reference_points_tsk.png"
+                  label="Add to Session"
+                  style="push"
+                  tooltip="Add selected resource(s) to Saros session synchronization">
+               <visibleWhen
+                     checkEnabled="false">
+                  <and>
+                     <reference
+                           definitionId="saros.ui.definitions.isSarosSessionRunning">
+                     </reference>
+                     <reference
+                           definitionId="saros.ui.definitions.resourcesSelected">
+                     </reference>
+                     <reference
+                           definitionId="saros.ui.definitions.resourcesInsideSharedReferencePoint">
+                     </reference>
+                  </and>
+               </visibleWhen>
+            </command>
+            <command
+                  commandId="saros.ui.commands.ExcludeFromSarosSync"
+                  icon="icons/dlcl16/session_add_reference_points_tsk.png"
+                  label="Remove from Session"
+                  style="push"
+                  tooltip="Remove selected resource(s) from Saros session synchronization">
+               <visibleWhen
+                     checkEnabled="false">
+                  <and>
+                     <reference
+                           definitionId="saros.ui.definitions.isSarosSessionRunning">
+                     </reference>
+                     <reference
+                           definitionId="saros.ui.definitions.resourcesSelected">
+                     </reference>
+                     <reference
+                           definitionId="saros.ui.definitions.resourcesInsideSharedReferencePoint">
+                     </reference>
+                  </and>
+               </visibleWhen>
+            </command>
       </menuContribution>
       
       <menuContribution
@@ -1183,6 +1294,22 @@
                <reference
                      definitionId="saros.ui.definitions.isInSarosSession">
                </reference>
+            </iterate>
+         </with>
+      </definition>
+      <definition
+            id="saros.ui.definitions.resourcesInsideSharedReferencePoint">
+         <with
+               variable="selection">
+            <iterate
+                  ifEmpty="false"
+                  operator="and">
+               <adapt
+                     type="org.eclipse.core.resources.IResource">
+                  <test
+                        property="saros.isInsideSharedReferencePoint">
+                  </test>
+               </adapt>
             </iterate>
          </with>
       </definition>
@@ -1412,7 +1539,7 @@
             class="saros.ui.expressions.ResourcePropertyTester"
             id="saros.propertyTesters.ResourcePropertyTester"
             namespace="saros"
-            properties="isInSarosSession"
+            properties="isInSarosSession,isInsideSharedReferencePoint"
             type="org.eclipse.core.resources.IResource">
       </propertyTester>
       <propertyTester

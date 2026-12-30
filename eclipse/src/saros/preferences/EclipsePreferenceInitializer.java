@@ -83,9 +83,9 @@ public class EclipsePreferenceInitializer extends AbstractPreferenceInitializer 
      */
 
     adapter.setDefault(EclipsePreferenceConstants.SHOW_CONTRIBUTION_ANNOTATIONS, "true");
-    adapter.setDefault(
-        EclipsePreferenceConstants.SHOW_SELECTIONFILLUP_ANNOTATIONS,
-        "false"); // set to "false" because of poor performance
+    adapter.setDefault(EclipsePreferenceConstants.SHOW_SELECTIONFILLUP_ANNOTATIONS, "true");
+    adapter.setDefault(EclipsePreferenceConstants.ALWAYS_USE_SAROS_COLOR_FOR_SELECTIONS, false);
+    adapter.setDefault(EclipsePreferenceConstants.LOCAL_SELECTION_OVERRIDE_SYNTAX, true);
   }
 
   private static interface PreferenceAccessAdapter {

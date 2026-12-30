@@ -37,7 +37,9 @@ import saros.editor.annotations.SarosAnnotation;
 import saros.net.util.XMPPUtils;
 import saros.net.xmpp.JID;
 import saros.net.xmpp.XMPPConnectionService;
+import saros.net.xmpp.contact.XMPPContactsService;
 import saros.preferences.EclipsePreferenceConstants;
+import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
@@ -98,6 +100,10 @@ public final class ChatControl extends Composite {
 
   @Inject private IPreferenceStore preferenceStore;
 
+  @Inject private Preferences preferences;
+
+  @Inject private XMPPContactsService contactsService;
+
   private final List<IChatControlListener> chatControlListeners =
       new ArrayList<IChatControlListener>();
 
@@ -137,6 +143,9 @@ public final class ChatControl extends Composite {
           switch (e.keyCode) {
             case SWT.CR:
             case SWT.KEYPAD_CR:
+              if ((e.stateMask & SWT.SHIFT) != 0) {
+                return;
+              }
               String message = getInputText().trim();
 
               if (message.length() > 0) {
@@ -154,6 +163,9 @@ public final class ChatControl extends Composite {
           switch (e.keyCode) {
             case SWT.CR:
             case SWT.KEYPAD_CR:
+              if ((e.stateMask & SWT.SHIFT) != 0) {
+                break;
+              }
               /*
                * We do not want the ENTER to be inserted
                */
@@ -317,20 +329,18 @@ public final class ChatControl extends Composite {
 
     SarosPluginContext.initComponent(this);
 
-    final int chatDisplayStyle = (style & SWT.BORDER) | SWT.V_SCROLL | SWT.H_SCROLL;
+    final int chatDisplayStyle = SWT.V_SCROLL | SWT.H_SCROLL;
 
-    final int chatInputStyle = (style & SWT.BORDER) | SWT.MULTI | SWT.V_SCROLL | SWT.WRAP;
+    final int chatInputStyle = SWT.MULTI | SWT.V_SCROLL | SWT.WRAP;
 
     setLayout(new FillLayout());
 
     sashForm = new SashForm(this, SWT.VERTICAL);
+    sashForm.setSashWidth(2);
+    IRCStyleChatDisplay.applyThemeColors(this);
+    IRCStyleChatDisplay.applyThemeColors(sashForm);
 
-    final boolean isIRCLayout =
-        preferenceStore.getBoolean(EclipsePreferenceConstants.USE_IRC_STYLE_CHAT_LAYOUT);
-
-    if (isIRCLayout) chatDisplay = new IRCStyleChatDisplay(sashForm, SWT.BORDER);
-    else
-      chatDisplay = new SkypeStyleChatDisplay(sashForm, chatDisplayStyle, displayBackgroundColor);
+    chatDisplay = new IRCStyleChatDisplay(sashForm, SWT.NONE);
 
     if (chatDisplay instanceof SkypeStyleChatDisplay)
       ((SkypeStyleChatDisplay) chatDisplay).setAlwaysShowScrollBars(true);
@@ -417,8 +427,11 @@ public final class ChatControl extends Composite {
     for (JID jid : getChatJIDsFromHistory()) chatDisplay.updateEntityName(jid, getNickname(jid));
 
     // TODO: this currently scrolls to the bottom
-    if (chatDisplay instanceof SkypeStyleChatDisplay)
+    if (chatDisplay instanceof SkypeStyleChatDisplay) {
       ((SkypeStyleChatDisplay) chatDisplay).refresh();
+    } else if (chatDisplay instanceof IRCStyleChatDisplay) {
+      ((IRCStyleChatDisplay) chatDisplay).refresh();
+    }
   }
 
   public void addChatLine(ChatElement element) {
@@ -435,26 +448,23 @@ public final class ChatControl extends Composite {
     Color color = getColorForJID(jid);
     ChatElementType type = element.getChatElementType();
 
-    String message = null;
-
     switch (type) {
       case MESSAGE:
-        message = element.getMessage();
-        break;
+        chatDisplay.addMessage(
+            jid, getNickname(jid), element.getMessage(), element.getDate(), color);
+        return;
       case JOIN:
-        message = Messages.ChatRoomsComposite_joined_the_chat;
-        break;
+        chatDisplay.addSystemMessage(getNickname(jid) + " joined.", element.getDate());
+        return;
       case LEAVE:
-        message = Messages.ChatRoomsComposite_left_the_chat;
-        break;
+        chatDisplay.addSystemMessage(getNickname(jid) + " left.", element.getDate());
+        return;
       case MESSAGERECEPTION:
       case STATECHANGE:
       default:
         // NOP
         return;
     }
-
-    chatDisplay.addMessage(jid, getNickname(jid), message, element.getDate(), color);
   }
 
   /**
@@ -619,6 +629,16 @@ public final class ChatControl extends Composite {
   }
 
   private String getNickname(JID jid) {
+    if (isLocalJID(jid)) {
+      return SarosAnnotation.resolveLocalDisplayName();
+    }
+
+    if (preferences != null) {
+      String override = preferences.getRemoteNickname(jid);
+      if (!override.isEmpty()) {
+        return override;
+      }
+    }
 
     if (chat instanceof MultiUserChat) {
       synchronized (this) {
@@ -631,10 +651,14 @@ public final class ChatControl extends Composite {
           if (rqJID != null) {
             final User user = session.getUser(rqJID);
 
-            if (user != null) return CoreUtils.determineUserDisplayName(user);
+            if (user != null) return SarosAnnotation.resolveUserDisplayName(user);
           }
         }
       }
+    }
+
+    if (preferences != null) {
+      return preferences.getDisplayName(jid, contactsService);
     }
 
     /*

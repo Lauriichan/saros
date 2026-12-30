@@ -15,6 +15,7 @@ import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Group;
 import org.eclipse.swt.widgets.Label;
+import org.eclipse.swt.widgets.Scale;
 import org.eclipse.swt.widgets.Text;
 import org.eclipse.ui.IWorkbench;
 import org.eclipse.ui.IWorkbenchPreferencePage;
@@ -26,6 +27,9 @@ import saros.preferences.EclipsePreferenceConstants;
 import saros.preferences.PreferenceConstants;
 import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
+import saros.session.ISarosSession;
+import saros.session.ISarosSessionManager;
+import saros.session.User;
 import saros.ui.Messages;
 import saros.ui.widgets.ColorChooser;
 import saros.ui.widgets.ColorChooser.ColorSelectionListener;
@@ -48,11 +52,18 @@ public final class PersonalizationPreferencePage extends PreferencePage
 
   @Inject private InfoManager infoManager;
 
+  @Inject private ISarosSessionManager sessionManager;
+
   private ColorChooser colorChooser;
 
+  private Text localNicknameText;
   private Text customHexColorText;
   private Label customColorPreview;
   private Color customColorPreviewHandle;
+  private Scale highlightTintScale;
+  private Label highlightTintValueLabel;
+  private Button alwaysUseSarosColorForSelections;
+  private Button localSelectionOverrideSyntax;
 
   private int chosenFavoriteColorID = DEFAULT_COLOR_ID;
 
@@ -77,6 +88,13 @@ public final class PersonalizationPreferencePage extends PreferencePage
 
   @Override
   public final boolean performOk() {
+    String rawNickname = localNicknameText != null ? localNicknameText.getText().trim() : "";
+    if (preferences != null) {
+      preferences.setLocalNickname(rawNickname);
+    } else {
+      preferenceStore.setValue(PreferenceConstants.LOCAL_NICKNAME, rawNickname);
+    }
+
     String rawHex = customHexColorText != null ? customHexColorText.getText().trim() : "";
     String normalizedHex = Preferences.normalizeHexColor(rawHex);
     if (!rawHex.isEmpty() && normalizedHex.isEmpty()) {
@@ -94,6 +112,43 @@ public final class PersonalizationPreferencePage extends PreferencePage
     if (infoManager != null) {
       infoManager.setLocalInfo(
           PreferenceConstants.USER_COLOR_HEX_KEY, normalizedHex.isEmpty() ? null : normalizedHex);
+    }
+
+    int tintPercent =
+        highlightTintScale != null && !highlightTintScale.isDisposed()
+            ? highlightTintScale.getSelection()
+            : 60;
+    if (preferences != null) {
+      preferences.setHighlightTintPercent(tintPercent);
+    } else {
+      preferenceStore.setValue(PreferenceConstants.HIGHLIGHT_TINT_PERCENT, tintPercent);
+    }
+
+    if (alwaysUseSarosColorForSelections != null
+        && !alwaysUseSarosColorForSelections.isDisposed()) {
+      preferenceStore.setValue(
+          EclipsePreferenceConstants.ALWAYS_USE_SAROS_COLOR_FOR_SELECTIONS,
+          alwaysUseSarosColorForSelections.getSelection());
+    }
+
+    if (localSelectionOverrideSyntax != null && !localSelectionOverrideSyntax.isDisposed()) {
+      preferenceStore.setValue(
+          EclipsePreferenceConstants.LOCAL_SELECTION_OVERRIDE_SYNTAX,
+          localSelectionOverrideSyntax.getSelection());
+    }
+
+    if (sessionManager != null) {
+      ISarosSession session = sessionManager.getSession();
+      if (session != null) {
+        for (User user : session.getUsers()) {
+          RGB customRgb = SarosAnnotation.resolveCustomHexRgb(user);
+          if (customRgb != null) {
+            SarosAnnotation.applyCustomColorToEditorsUi(
+                String.format("#%02X%02X%02X", customRgb.red, customRgb.green, customRgb.blue),
+                user.getColorID());
+          }
+        }
+      }
     }
 
     if (chosenFavoriteColorID != DEFAULT_COLOR_ID) {
@@ -340,6 +395,26 @@ public final class PersonalizationPreferencePage extends PreferencePage
 
     colorChooser.addSelectionListener(colorSelectionListener);
 
+    Composite nicknameRow = new Composite(group, SWT.NONE);
+    GridLayout nicknameLayout = new GridLayout(2, false);
+    nicknameLayout.marginWidth = 0;
+    nicknameRow.setLayout(nicknameLayout);
+    nicknameRow.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+    Label nicknameLabel = new Label(nicknameRow, SWT.NONE);
+    nicknameLabel.setText("Display nickname:");
+
+    localNicknameText = new Text(nicknameRow, SWT.SINGLE | SWT.BORDER);
+    GridData nicknameData = new GridData(SWT.BEGINNING, SWT.CENTER, false, false);
+    nicknameData.widthHint = 180;
+    localNicknameText.setLayoutData(nicknameData);
+    localNicknameText.setMessage("Me");
+    String initialNickname =
+        preferences != null
+            ? preferences.getLocalNickname()
+            : preferenceStore.getString(PreferenceConstants.LOCAL_NICKNAME);
+    localNicknameText.setText(initialNickname != null ? initialNickname : "");
+
     Composite customColorRow = new Composite(group, SWT.NONE);
     GridLayout rowLayout = new GridLayout(5, false);
     rowLayout.marginWidth = 0;
@@ -397,6 +472,54 @@ public final class PersonalizationPreferencePage extends PreferencePage
         });
 
     customColorPreview.addDisposeListener(e -> disposePreviewColor());
+
+    Composite tintRow = new Composite(group, SWT.NONE);
+    GridLayout tintLayout = new GridLayout(3, false);
+    tintLayout.marginWidth = 0;
+    tintRow.setLayout(tintLayout);
+    tintRow.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+    Label tintLabel = new Label(tintRow, SWT.NONE);
+    tintLabel.setText("Highlight tint:");
+
+    int initialTint = preferences != null ? preferences.getHighlightTintPercent() : 60;
+    highlightTintScale = new Scale(tintRow, SWT.HORIZONTAL);
+    highlightTintScale.setMinimum(10);
+    highlightTintScale.setMaximum(100);
+    highlightTintScale.setIncrement(1);
+    highlightTintScale.setPageIncrement(10);
+    highlightTintScale.setSelection(initialTint);
+    GridData scaleData = new GridData(SWT.FILL, SWT.CENTER, true, false);
+    scaleData.widthHint = 160;
+    highlightTintScale.setLayoutData(scaleData);
+
+    highlightTintValueLabel = new Label(tintRow, SWT.RIGHT);
+    highlightTintValueLabel.setText(initialTint + "%");
+    GridData valueData = new GridData(42, SWT.DEFAULT);
+    highlightTintValueLabel.setLayoutData(valueData);
+
+    highlightTintScale.addSelectionListener(
+        new SelectionAdapter() {
+          @Override
+          public void widgetSelected(SelectionEvent e) {
+            highlightTintValueLabel.setText(highlightTintScale.getSelection() + "%");
+          }
+        });
+
+    alwaysUseSarosColorForSelections = new Button(group, SWT.CHECK);
+    alwaysUseSarosColorForSelections.setText(
+        "Always use Saros color for editor selections (even outside sessions)");
+    alwaysUseSarosColorForSelections.setSelection(
+        preferenceStore.getBoolean(
+            EclipsePreferenceConstants.ALWAYS_USE_SAROS_COLOR_FOR_SELECTIONS));
+    alwaysUseSarosColorForSelections.setLayoutData(
+        new GridData(SWT.FILL, SWT.CENTER, true, false));
+
+    localSelectionOverrideSyntax = new Button(group, SWT.CHECK);
+    localSelectionOverrideSyntax.setText("Override syntax highlighting in own selection");
+    localSelectionOverrideSyntax.setSelection(
+        preferenceStore.getBoolean(EclipsePreferenceConstants.LOCAL_SELECTION_OVERRIDE_SYNTAX));
+    localSelectionOverrideSyntax.setLayoutData(new GridData(SWT.FILL, SWT.CENTER, true, false));
   }
 
   private void updateCustomColorPreview(String rawHex) {

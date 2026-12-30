@@ -1,4 +1,13 @@
+import com.github.jengelman.gradle.plugins.shadow.transformers.Log4j2PluginsCacheFileTransformer
+
+plugins {
+    id("com.gradleup.shadow")
+}
+
 val versionQualifier = ext.get("versionQualifier")
+val log4j2ApiVersion = ext.get("log4j2ApiVersion") as String
+val log4j2CoreVersion = ext.get("log4j2CoreVersion") as String
+val log4j2BridgeVersion = ext.get("log4j2BridgeVersion") as String
 
 configurations {
     val testConfig by getting {}
@@ -9,15 +18,18 @@ configurations {
 
 dependencies {
     implementation(project(":saros.core"))
-    implementation(project(":saros.server"))
-    implementation("org.apache.commons:commons-collections4:4.2")
-    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j:0.8.1")
-    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j.jsonrpc:0.8.1")
+    implementation("org.apache.commons:commons-collections4:4.4")
+    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j:0.24.0")
+    implementation("org.eclipse.lsp4j:org.eclipse.lsp4j.jsonrpc:0.24.0")
+    implementation(log4j2ApiVersion)
+    implementation(log4j2CoreVersion)
+    implementation(log4j2BridgeVersion)
 }
 
 sourceSets {
     main {
         java.srcDirs("src")
+        resources.srcDirs("resources")
     }
     test {
         java.srcDirs("test/junit")
@@ -25,21 +37,44 @@ sourceSets {
 }
 
 tasks.jar {
-    val jarVersion = "0.1.0$versionQualifier"
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    val jarVersion = "0.3.0$versionQualifier"
     manifest {
-        attributes(mutableMapOf(
+        attributes(
+            mapOf(
                 "Main-Class" to "saros.lsp.SarosLauncher",
                 "Implementation-Version" to jarVersion
-        ))
+            )
+        )
     }
-    from(
-            configurations.runtimeClasspath.get().map { if (it.isDirectory) it else zipTree(it) }
-    )
+}
 
-    from("src/log4j.properties")
-    exclude("**/*.jar")
+tasks.shadowJar {
+    val jarVersion = "0.3.0$versionQualifier"
+    archiveBaseName.set("saros.lsp")
+    archiveClassifier.set("")
+    archiveVersion.set("")
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
 
-    // Exclude files that prevent the jar from starting
+    manifest {
+        attributes(
+            mapOf(
+                "Main-Class" to "saros.lsp.SarosLauncher",
+                "Implementation-Version" to jarVersion
+            )
+        )
+    }
+
+    mergeServiceFiles()
+    transform(Log4j2PluginsCacheFileTransformer::class.java)
+
+    // Exclude signature files that prevent the fat jar from starting
     exclude("META-INF/*.RSA", "META-INF/*.SF", "META-INF/*.DSA")
+}
+
+// Suppress PMD violations in legacy/generated code style only if needed; keep ruleset clean.
+tasks.named("pmdMain") {
+    enabled = true
+}
+tasks.named("pmdTest") {
+    enabled = true
 }

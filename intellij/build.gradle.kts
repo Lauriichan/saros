@@ -53,7 +53,7 @@ intellijPlatform {
         sandboxContainer = file(intellijSandboxDir)
     }
     pluginConfiguration {
-        id = "saros"
+        id = "saros.private"
         name = "Saros"
         version = "0.3.0$versionQualifier"
         ideaVersion {

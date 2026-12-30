@@ -1,8 +1,6 @@
 package saros.ui.actions;
 
 import org.eclipse.jface.action.Action;
-import org.eclipse.jface.resource.ImageDescriptor;
-import org.eclipse.swt.graphics.ImageData;
 import saros.SarosPluginContext;
 import saros.annotations.Component;
 import saros.repackaged.picocontainer.annotations.Inject;
@@ -38,13 +36,7 @@ public class LeaveSessionAction extends Action implements Disposable {
   public LeaveSessionAction() {
     setId(ACTION_ID);
     setToolTipText(Messages.LeaveSessionAction_leave_session_tooltip);
-    setImageDescriptor(
-        new ImageDescriptor() {
-          @Override
-          public ImageData getImageData() {
-            return ImageManager.ELCL_SESSION_LEAVE.getImageData();
-          }
-        });
+    setImageDescriptor(ImageManager.getImageDescriptor("icons/elcl16/session_leave_modern.png"));
 
     SarosPluginContext.initComponent(this);
     sessionManager.addSessionLifecycleListener(sessionLifecycleListener);
@@ -72,21 +64,10 @@ public class LeaveSessionAction extends Action implements Disposable {
     if (session.isHost()) {
       setToolTipText(Messages.LeaveSessionAction_stop_session_tooltip);
       setImageDescriptor(
-          new ImageDescriptor() {
-            @Override
-            public ImageData getImageData() {
-              return ImageManager.ELCL_SESSION_TERMINATE.getImageData();
-            }
-          });
+          ImageManager.getImageDescriptor("icons/elcl16/session_terminate_modern.png"));
     } else {
       setToolTipText(Messages.LeaveSessionAction_leave_session_tooltip);
-      setImageDescriptor(
-          new ImageDescriptor() {
-            @Override
-            public ImageData getImageData() {
-              return ImageManager.ELCL_SESSION_LEAVE.getImageData();
-            }
-          });
+      setImageDescriptor(ImageManager.getImageDescriptor("icons/elcl16/session_leave_modern.png"));
     }
     setEnabled(true);
   }

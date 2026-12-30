@@ -2,6 +2,7 @@ package saros.intellij.editor.colorstorage;
 
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.HighlighterColors;
+import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import java.awt.Color;
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -23,6 +25,8 @@ import saros.net.xmpp.contact.XMPPContact;
 import saros.net.xmpp.contact.XMPPContactsService;
 import saros.preferences.PreferenceConstants;
 import saros.preferences.Preferences;
+import saros.session.ISarosSession;
+import saros.session.ISarosSessionManager;
 import saros.session.User;
 
 /**
@@ -78,6 +82,43 @@ public final class ColorManager {
   public static final double SELECTION_BLEND_RATIO = 0.60;
   public static final double CONTRIBUTION_BLEND_RATIO = 0.35;
 
+  @Nullable
+  private static IntelliJPreferences getIntelliJPreferences(@NotNull ContainerContext context) {
+    Preferences prefs = context.getComponent(Preferences.class);
+    if (prefs instanceof IntelliJPreferences) {
+      return (IntelliJPreferences) prefs;
+    }
+    return context.getComponent(IntelliJPreferences.class);
+  }
+
+  /** Returns the configured selection highlight blend ratio (defaults to 0.60). */
+  public static double getSelectionBlendRatio() {
+    try {
+      ContainerContext context = IntellijApplicationLifecycle.getInstance().getSarosContext();
+      IntelliJPreferences prefs = getIntelliJPreferences(context);
+      if (prefs != null) {
+        return prefs.getSelectionBlendRatio();
+      }
+    } catch (RuntimeException ignored) {
+      // Fallback when lifecycle is uninitialized (e.g. unit tests)
+    }
+    return SELECTION_BLEND_RATIO;
+  }
+
+  /** Returns the configured contribution highlight blend ratio (defaults to 0.35). */
+  public static double getContributionBlendRatio() {
+    try {
+      ContainerContext context = IntellijApplicationLifecycle.getInstance().getSarosContext();
+      IntelliJPreferences prefs = getIntelliJPreferences(context);
+      if (prefs != null) {
+        return prefs.getContributionBlendRatio();
+      }
+    } catch (RuntimeException ignored) {
+      // Fallback when lifecycle is uninitialized (e.g. unit tests)
+    }
+    return CONTRIBUTION_BLEND_RATIO;
+  }
+
   private static final Color FALLBACK_DARK_BACKGROUND = new Color(0x2B, 0x2D, 0x30);
 
   /** Default palette colors for participants without a custom hex color, indexed by color ID. */
@@ -101,6 +142,84 @@ public final class ColorManager {
       return DEFAULT_PALETTE_COLORS[colorId];
     }
     return DEFAULT_FALLBACK_COLOR;
+  }
+
+  /** Returns whether the user's Saros selection color should apply to all editors (even outside sessions). */
+  public static boolean isAlwaysUseSarosColorForSelections() {
+    try {
+      ContainerContext context = IntellijApplicationLifecycle.getInstance().getSarosContext();
+      IntelliJPreferences prefs = getIntelliJPreferences(context);
+      if (prefs != null) {
+        return prefs.isAlwaysUseSarosColorForSelections();
+      }
+    } catch (RuntimeException ignored) {
+      // Fallback when lifecycle is uninitialized (e.g. unit tests)
+    }
+    return false;
+  }
+
+  /**
+   * Returns the effective display color for the local user (custom hex preference if configured,
+   * otherwise the local user's session palette color).
+   */
+  @Nullable
+  public static Color getLocalUserColor() {
+    return getLocalUserColor(false);
+  }
+
+  /**
+   * Returns the effective display color for the local user, optionally falling back to palette
+   * color 0 when outside a session (for {@code ALWAYS_USE_SAROS_COLOR_FOR_SELECTIONS}).
+   */
+  @Nullable
+  public static Color getLocalUserColor(boolean allowFallbackWhenNoSession) {
+    try {
+      ContainerContext context = IntellijApplicationLifecycle.getInstance().getSarosContext();
+      IntelliJPreferences prefs = getIntelliJPreferences(context);
+      Color custom = prefs != null ? parseHexColor(prefs.getFavoriteColorHex()) : null;
+      if (custom != null) {
+        return custom;
+      }
+
+      ISarosSessionManager sessionManager = context.getComponent(ISarosSessionManager.class);
+      if (sessionManager != null) {
+        ISarosSession session = sessionManager.getSession();
+        if (session != null) {
+          return getDefaultPaletteColor(session.getLocalUser().getColorID());
+        }
+      }
+    } catch (RuntimeException ignored) {
+      // Fallback when lifecycle is uninitialized (e.g. unit tests)
+    }
+    return allowFallbackWhenNoSession ? getDefaultPaletteColor(0) : null;
+  }
+
+  /**
+   * Returns the local user's selection background color blended against {@code scheme}'s default
+   * background using {@link #getSelectionBlendRatio()}, or {@code null} if no local Saros color
+   * can be resolved.
+   */
+  @Nullable
+  public static Color getLocalUserSelectionBackground(@NotNull EditorColorsScheme scheme) {
+    return getLocalUserSelectionBackground(scheme, false);
+  }
+
+  /**
+   * Returns the local user's selection background color blended against {@code scheme}'s default
+   * background, optionally falling back to palette color 0 outside a session.
+   */
+  @Nullable
+  public static Color getLocalUserSelectionBackground(
+      @NotNull EditorColorsScheme scheme, boolean allowFallbackWhenNoSession) {
+    Color accent = getLocalUserColor(allowFallbackWhenNoSession);
+    if (accent == null) {
+      return null;
+    }
+    Color editorBg = scheme.getDefaultBackground();
+    if (editorBg == null) {
+      editorBg = FALLBACK_DARK_BACKGROUND;
+    }
+    return blendColors(editorBg, accent, getSelectionBlendRatio());
   }
 
   /**
@@ -136,6 +255,38 @@ public final class ColorManager {
     return new ImageIcon(img);
   }
 
+  /**
+   * Creates a composite session-tree icon displaying {@code baseAvatar} followed by a 3px gap and
+   * the 12x12 rounded user color swatch.
+   */
+  @NotNull
+  public static ImageIcon createUserTreeIcon(@Nullable Icon baseAvatar, @NotNull Color swatchColor) {
+    if (baseAvatar == null) {
+      return createColorSwatchIcon(swatchColor);
+    }
+    int avatarW = baseAvatar.getIconWidth();
+    int avatarH = baseAvatar.getIconHeight();
+    int gap = 3;
+    int totalW = avatarW + gap + SWATCH_SIZE;
+    int totalH = Math.max(avatarH, SWATCH_SIZE);
+
+    BufferedImage img = new BufferedImage(totalW, totalH, BufferedImage.TYPE_INT_ARGB);
+    Graphics2D g2 = img.createGraphics();
+    try {
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+      baseAvatar.paintIcon(null, g2, 0, (totalH - avatarH) / 2);
+      int sx = avatarW + gap;
+      int sy = (totalH - SWATCH_SIZE) / 2;
+      g2.setColor(swatchColor);
+      g2.fillRoundRect(sx + 1, sy + 1, SWATCH_SIZE - 2, SWATCH_SIZE - 2, 4, 4);
+      g2.setColor(new Color(0, 0, 0, 90));
+      g2.drawRoundRect(sx + 1, sy + 1, SWATCH_SIZE - 2, SWATCH_SIZE - 2, 4, 4);
+    } finally {
+      g2.dispose();
+    }
+    return new ImageIcon(img);
+  }
+
   /** Blends {@code accent} into {@code background} using {@code ratio} in {@code [0, 1]}. */
   @NotNull
   public static Color blendColors(@NotNull Color background, @NotNull Color accent, double ratio) {
@@ -165,7 +316,7 @@ public final class ColorManager {
     try {
       ContainerContext context = IntellijApplicationLifecycle.getInstance().getSarosContext();
       if (user.isLocal()) {
-        IntelliJPreferences prefs = context.getComponent(IntelliJPreferences.class);
+        IntelliJPreferences prefs = getIntelliJPreferences(context);
         return prefs != null ? parseHexColor(prefs.getFavoriteColorHex()) : null;
       }
 

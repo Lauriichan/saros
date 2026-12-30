@@ -11,7 +11,9 @@ import saros.intellij.editor.EditorManager;
 import saros.intellij.preferences.IntelliJPreferences;
 import saros.intellij.preferences.PropertiesComponentAdapter;
 import saros.intellij.runtime.IntellijUISynchronizer;
+import saros.intellij.ui.chat.IntellijMUCNegotiationManager;
 import saros.intellij.ui.eventhandler.ConnectingFailureHandler;
+import saros.intellij.ui.eventhandler.IncomingFileTransferHandler;
 import saros.intellij.ui.eventhandler.SessionStatusChangeHandler;
 import saros.intellij.ui.util.UIProjectUtils;
 import saros.monitoring.remote.IRemoteProgressIndicatorFactory;
@@ -53,11 +55,13 @@ public class SarosIntellijContextFactory extends AbstractContextFactory {
 
       // UI event handlers relaying information to the user
       Component.create(ConnectingFailureHandler.class),
+      Component.create(IncomingFileTransferHandler.class),
       Component.create(UserStatusChangeHandler.class),
       Component.create(SessionStatusChangeHandler.class),
 
       // UI Utility
       Component.create(UIProjectUtils.class),
+      Component.create(IntellijMUCNegotiationManager.class),
     };
   }
 

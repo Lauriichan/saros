@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration status="WARN">
+  <Appenders>
+    <Console name="Stderr" target="SYSTEM_ERR">
+      <PatternLayout pattern="%d{HH:mm:ss.SSS} %-5level [%t] %logger{36} - %msg%n"/>
+    </Console>
+  </Appenders>
+  <Loggers>
+    <Root level="INFO">
+      <AppenderRef ref="Stderr"/>
+    </Root>
+    <Logger name="saros" level="INFO" additivity="false">
+      <AppenderRef ref="Stderr"/>
+    </Logger>
+  </Loggers>
+</Configuration>

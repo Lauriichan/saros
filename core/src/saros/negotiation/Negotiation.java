@@ -3,6 +3,7 @@ package saros.negotiation;
 import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.log4j.Logger;
 import org.jivesoftware.smack.packet.Packet;
 import saros.exceptions.LocalCancellationException;
@@ -47,6 +48,8 @@ abstract class Negotiation {
   private boolean isRemoteCancellation;
 
   private boolean isLocalCancellation;
+
+  private final AtomicBoolean peerNotifiedOfCancellation = new AtomicBoolean(false);
 
   private SarosCancellationException cancellationCause;
 
@@ -183,15 +186,35 @@ abstract class Negotiation {
    * @param cancelOption the cancel option to use when a local cancellation was set
    * @throws SarosCancellationException if the negotiation should be canceled
    */
-  protected final synchronized void checkCancellation(CancelOption cancelOption)
+  protected final void checkCancellation(CancelOption cancelOption)
       throws SarosCancellationException {
 
-    if (isLocalCancellation()) localCancel(null, cancelOption);
-    else if (!isRemoteCancellation()) return;
+    final boolean shouldLocalCancel;
+    final SarosCancellationException cause;
 
-    assert (cancellationCause != null);
+    synchronized (this) {
+      if (isLocalCancellation()) {
+        shouldLocalCancel = true;
+        cause = null;
+      } else if (isRemoteCancellation()) {
+        shouldLocalCancel = false;
+        cause = cancellationCause;
+      } else {
+        return;
+      }
+    }
 
-    throw cancellationCause;
+    if (shouldLocalCancel) {
+      localCancel(null, cancelOption);
+      synchronized (this) {
+        assert (cancellationCause != null);
+        throw cancellationCause;
+      }
+    }
+
+    assert (cause != null);
+
+    throw cause;
   }
 
   /**
@@ -210,10 +233,12 @@ abstract class Negotiation {
    * @see #notifyCancellation
    */
   public boolean localCancel(String errorMessage, CancelOption cancelOption) {
+    final SarosCancellationException cause;
     synchronized (this) {
       if (!cancel(new LocalCancellationException(errorMessage, cancelOption))) return false;
 
       isLocalCancellation = true;
+      cause = cancellationCause;
     }
 
     log.debug(
@@ -223,6 +248,11 @@ abstract class Negotiation {
             + (errorMessage == null ? "none" : errorMessage));
 
     notifyCancellationListeners(CancelLocation.LOCAL, errorMessage);
+
+    if (cancelOption == CancelOption.NOTIFY_PEER) {
+      notifyCancellationOnce(cause);
+    }
+
     return true;
   }
 
@@ -272,7 +302,7 @@ abstract class Negotiation {
    * @param listener the listener to remove
    */
   public final void removeCancelListener(final CancelListener listener) {
-    cancelListeners.add(listener);
+    cancelListeners.remove(listener);
   }
 
   /**
@@ -320,6 +350,8 @@ abstract class Negotiation {
 
     final SarosCancellationException cause;
     final Status status;
+    CancelLocation pendingCancelLocation = null;
+    String pendingCancelMessage = null;
 
     synchronized (this) {
       Status lastExitStatus = null;
@@ -334,12 +366,20 @@ abstract class Negotiation {
       String error = exception == null ? null : exception.getMessage();
 
       if (exception instanceof LocalCancellationException) {
-        localCancel(
-            exception.getMessage(), ((LocalCancellationException) exception).getCancelOption());
+        CancelOption option = ((LocalCancellationException) exception).getCancelOption();
+        if (cancel(new LocalCancellationException(exception.getMessage(), option))) {
+          isLocalCancellation = true;
+          pendingCancelLocation = CancelLocation.LOCAL;
+          pendingCancelMessage = exception.getMessage();
+        }
 
         exitStatus = error == null ? Status.CANCEL : Status.ERROR;
       } else if (exception instanceof RemoteCancellationException) {
-        remoteCancel(exception.getMessage());
+        if (cancel(new RemoteCancellationException(exception.getMessage()))) {
+          isRemoteCancellation = true;
+          pendingCancelLocation = CancelLocation.REMOTE;
+          pendingCancelMessage = exception.getMessage();
+        }
         exitStatus = error == null ? Status.REMOTE_CANCEL : Status.REMOTE_ERROR;
 
       } else if (exception instanceof IOException) {
@@ -349,7 +389,11 @@ abstract class Negotiation {
 
         if (exception.getMessage() != null) errorMsg += ": " + exception.getMessage();
 
-        localCancel(errorMsg, CancelOption.NOTIFY_PEER);
+        if (cancel(new LocalCancellationException(errorMsg, CancelOption.NOTIFY_PEER))) {
+          isLocalCancellation = true;
+          pendingCancelLocation = CancelLocation.LOCAL;
+          pendingCancelMessage = errorMsg;
+        }
         exitStatus = Status.ERROR;
       } else if (exception != null) {
         log.error(this + " unknown error", exception);
@@ -357,7 +401,11 @@ abstract class Negotiation {
 
         if (exception.getMessage() != null) errorMsg = exception.getMessage();
 
-        localCancel(errorMsg, CancelOption.NOTIFY_PEER);
+        if (cancel(new LocalCancellationException(errorMsg, CancelOption.NOTIFY_PEER))) {
+          isLocalCancellation = true;
+          pendingCancelLocation = CancelLocation.LOCAL;
+          pendingCancelMessage = errorMsg;
+        }
         exitStatus = Status.ERROR;
       }
 
@@ -373,6 +421,23 @@ abstract class Negotiation {
       terminated = true;
     }
 
+    if (pendingCancelLocation != null) {
+      if (pendingCancelLocation == CancelLocation.LOCAL) {
+        log.debug(
+            "negotiation "
+                + this
+                + " was canceled by the local side, error: "
+                + (pendingCancelMessage == null ? "none" : pendingCancelMessage));
+      } else {
+        log.debug(
+            "negotiation "
+                + this
+                + " was canceled by the remote side, error: "
+                + (pendingCancelMessage == null ? "none" : pendingCancelMessage));
+      }
+      notifyCancellationListeners(pendingCancelLocation, pendingCancelMessage);
+    }
+
     /*
      * must notify the listener here or otherwise calling
      * SessionManager.stopSession in the executeCancellation method will
@@ -382,19 +447,30 @@ abstract class Negotiation {
 
     final NegotiationListener currentListener = listener;
 
-    if (currentListener != null) notifyTerminated(listener);
+    if (currentListener != null) notifyTerminated(currentListener);
 
     assert status != null;
 
     if (status != Status.OK) {
       assert cause != null;
-      notifyCancellation(cause);
+      notifyCancellationOnce(cause);
       log.debug("executing cancellation for negotiation " + this);
       executeCancellation();
     }
 
     log.debug("negotiation " + this + " exit status: " + status);
-    return exitStatus;
+    return status;
+  }
+
+  private void notifyCancellationOnce(SarosCancellationException cause) {
+    if (!(cause instanceof LocalCancellationException)) return;
+    if (((LocalCancellationException) cause).getCancelOption() != CancelOption.NOTIFY_PEER) return;
+    if (!peerNotifiedOfCancellation.compareAndSet(false, true)) return;
+    try {
+      notifyCancellation(cause);
+    } catch (RuntimeException e) {
+      log.error("failed to notify peer about cancellation of negotiation " + this, e);
+    }
   }
 
   /**

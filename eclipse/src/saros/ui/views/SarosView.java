@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.apache.log4j.Logger;
 import org.eclipse.core.runtime.Platform;
+import org.eclipse.jface.action.Action;
 import org.eclipse.jface.action.IAction;
 import org.eclipse.jface.action.IMenuListener;
 import org.eclipse.jface.action.IMenuManager;
@@ -19,6 +20,7 @@ import org.eclipse.jface.util.IPropertyChangeListener;
 import org.eclipse.jface.util.PropertyChangeEvent;
 import org.eclipse.jface.viewers.ISelection;
 import org.eclipse.jface.viewers.Viewer;
+import org.eclipse.jface.window.Window;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.SashForm;
 import org.eclipse.swt.events.ControlEvent;
@@ -45,6 +47,7 @@ import saros.SarosPluginContext;
 import saros.annotations.Component;
 import saros.communication.InfoManager;
 import saros.editor.EditorManager;
+import saros.editor.annotations.SarosAnnotation;
 import saros.net.xmpp.JID;
 import saros.net.xmpp.contact.ContactStatus.Type;
 import saros.net.xmpp.contact.IContactsUpdate;
@@ -62,6 +65,7 @@ import saros.ui.BalloonNotification;
 import saros.ui.ImageManager;
 import saros.ui.Messages;
 import saros.ui.actions.ChangeColorAction;
+import saros.ui.actions.ChangeNicknameAction;
 import saros.ui.actions.ChangeWriteAccessAction;
 import saros.ui.actions.ChangeXMPPAccountAction;
 import saros.ui.actions.ConsistencyAction;
@@ -78,13 +82,15 @@ import saros.ui.actions.RemoveUserAction;
 import saros.ui.actions.RenameContactAction;
 import saros.ui.actions.RequestSessionInviteAction;
 import saros.ui.actions.SendFileAction;
-import saros.ui.actions.SkypeAction;
 import saros.ui.menu_contributions.StartSessionWithProjects;
 import saros.ui.model.roster.RosterEntryElement;
 import saros.ui.sounds.SoundPlayer;
 import saros.ui.sounds.Sounds;
+import saros.ui.dialogs.SelectProjectsToShareDialog;
+import saros.ui.util.CollaborationUtils;
 import saros.ui.util.LayoutUtils;
 import saros.ui.util.SWTUtils;
+import saros.ui.util.ViewerUtils;
 import saros.ui.util.selection.retriever.SelectionRetrieverFactory;
 import saros.ui.widgets.ConnectionStateComposite;
 import saros.ui.widgets.chat.ChatRoomsComposite;
@@ -132,6 +138,10 @@ public class SarosView extends ViewPart {
           } else if (contactStatus == Type.OFFLINE && wasAvailable) {
             wasAlreadyAvailable.remove(contact);
             if (playUnavailableSound) SoundPlayer.playSound(Sounds.USER_OFFLINE);
+          }
+
+          if (sessionDisplay != null) {
+            ViewerUtils.refresh(sessionDisplay.getViewer(), true);
           }
         }
       };
@@ -193,7 +203,20 @@ public class SarosView extends ViewPart {
       new IPropertyChangeListener() {
         @Override
         public void propertyChange(PropertyChangeEvent event) {
-          boolean newValue = Boolean.parseBoolean(event.getNewValue().toString());
+          String prop = event.getProperty();
+          if (PreferenceConstants.REMOTE_NICKNAMES.equals(prop)
+              || PreferenceConstants.LOCAL_NICKNAME.equals(prop)
+              || PreferenceConstants.FAVORITE_SESSION_COLOR_HEX.equals(prop)) {
+            if (sessionDisplay != null) {
+              ViewerUtils.refresh(sessionDisplay.getViewer(), true);
+            }
+            return;
+          }
+          Object raw = event.getNewValue();
+          if (raw == null) {
+            return;
+          }
+          boolean newValue = Boolean.parseBoolean(raw.toString());
           switch (event.getProperty()) {
             case EclipsePreferenceConstants.ENABLE_BALLOON_NOTIFICATION:
               showBalloonNotifications = newValue;
@@ -220,7 +243,6 @@ public class SarosView extends ViewPart {
 
   protected ViewerComposite<?> sessionDisplay;
 
-  protected ChatRoomsComposite chatRooms;
 
   @Inject protected IPreferenceStore preferenceStore;
 
@@ -287,39 +309,14 @@ public class SarosView extends ViewPart {
 
     layout.horizontalSpacing = 0;
     layout.verticalSpacing = 0;
+    layout.marginWidth = 0;
+    layout.marginHeight = 0;
 
     parent.setLayout(layout);
 
-    final SashForm baseSashForm = new SashForm(parent, SWT.SMOOTH);
-
-    gridData = new GridData(SWT.FILL, SWT.FILL, true, true);
-
-    baseSashForm.setLayoutData(gridData);
-    /*
-     * LEFT COLUMN
-     */
-    leftComposite = new Composite(baseSashForm, SWT.BORDER);
+    leftComposite = new Composite(parent, SWT.NONE);
     leftComposite.setLayout(LayoutUtils.createGridLayout());
-    leftComposite.setBackground(Display.getCurrent().getSystemColor(SWT.COLOR_WHITE));
-
-    /** Sash weight remembering */
-    leftComposite.addControlListener(
-        new ControlListener() {
-          @Override
-          public void controlResized(ControlEvent e) {
-            preferenceStore.setValue(
-                EclipsePreferenceConstants.SAROSVIEW_SASH_WEIGHT_LEFT,
-                baseSashForm.getWeights()[0]);
-            preferenceStore.setValue(
-                EclipsePreferenceConstants.SAROSVIEW_SASH_WEIGHT_RIGHT,
-                baseSashForm.getWeights()[1]);
-          }
-
-          @Override
-          public void controlMoved(ControlEvent e) {
-            // NOP
-          }
-        });
+    leftComposite.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
 
     ConnectionStateComposite connectionStateComposite =
         new ConnectionStateComposite(leftComposite, SWT.NONE);
@@ -347,32 +344,9 @@ public class SarosView extends ViewPart {
 
             if (rosterEntryElement == null) return;
 
-            chatRooms.openChat(rosterEntryElement.getJID(), true);
+            SarosChatView.showAndOpenChat(rosterEntryElement.getJID(), true);
           }
         });
-
-    /*
-     * RIGHT COLUMN
-     */
-    Composite rightComposite = new Composite(baseSashForm, SWT.NONE);
-    rightComposite.setLayout(new FillLayout());
-
-    /*
-     * Initialize sash form weights from preferences (remembering the layout
-     * of the saros view), if no prefs exist (first start) use a 50/50 space
-     * distribution.
-     *
-     * Can only set the sash weights after adding all direct child elements
-     * of the baseSashForm.
-     */
-    int[] weights =
-        new int[] {
-          preferenceStore.getInt(EclipsePreferenceConstants.SAROSVIEW_SASH_WEIGHT_LEFT),
-          preferenceStore.getInt(EclipsePreferenceConstants.SAROSVIEW_SASH_WEIGHT_RIGHT)
-        };
-    baseSashForm.setWeights(weights);
-
-    chatRooms = new ChatRoomsComposite(rightComposite, SWT.NONE);
 
     notificationAnchor = new Composite(parent, SWT.NONE);
 
@@ -425,12 +399,13 @@ public class SarosView extends ViewPart {
   protected void addToolBarItems(IToolBarManager toolBar) {
     toolBar.add(getAction(ChangeXMPPAccountAction.ACTION_ID));
     toolBar.add(getAction(NewContactAction.ACTION_ID));
-    toolBar.add(getAction(OpenPreferencesAction.ACTION_ID));
+    toolBar.add(getAction(ChangeColorAction.ACTION_ID));
     toolBar.add(new Separator());
     toolBar.add(getAction(FollowModeAction.ACTION_ID));
     toolBar.add(getAction(ConsistencyAction.ACTION_ID));
     toolBar.add(new Separator(IWorkbenchActionConstants.MB_ADDITIONS));
     toolBar.add(getAction(LeaveSessionAction.ACTION_ID));
+    toolBar.add(getAction(OpenPreferencesAction.ACTION_ID));
   }
 
   /** @param menuManager */
@@ -463,15 +438,25 @@ public class SarosView extends ViewPart {
             // but could check already for saros support via contact.hasSarosSupport(). In this case
             // we should probably add a Information about missing saros support.
             if (sarosSessionManager.getSession() == null && contact.getStatus().isOnline()) {
-              MenuManager shareResourcesSubMenu =
-                  new MenuManager(
+              IAction shareResourcesAction =
+                  new Action(
                       "Share Resource(s)...",
-                      ImageManager.getImageDescriptor(ImageManager.ELCL_SESSION),
-                      "Share_Resources");
-
-              shareResourcesSubMenu.add(new StartSessionWithProjects());
-              // TODO it seems it not that trivial to add tooltips to these entries
-              manager.add(shareResourcesSubMenu);
+                      ImageManager.getImageDescriptor(ImageManager.ELCL_SESSION)) {
+                    @Override
+                    public void run() {
+                      List<JID> jids =
+                          SelectionRetrieverFactory.getSelectionRetriever(JID.class).getSelection();
+                      if (jids.isEmpty()) {
+                        return;
+                      }
+                      SelectProjectsToShareDialog dialog =
+                          new SelectProjectsToShareDialog(SWTUtils.getShell());
+                      if (dialog.open() == Window.OK && !dialog.getSelectedProjects().isEmpty()) {
+                        CollaborationUtils.startSession(dialog.getSelectedProjects(), jids);
+                      }
+                    }
+                  };
+              manager.add(shareResourcesAction);
               manager.add(new Separator());
             }
 
@@ -484,7 +469,27 @@ public class SarosView extends ViewPart {
               manager.add(new Separator());
             }
 
-            manager.add(getAction(SkypeAction.ACTION_ID));
+            if (contact.getStatus().getType() == Type.SUBSCRIPTION_CANCELED
+                || contact.getStatus().getType() == Type.SUBSCRIPTION_PENDING) {
+              IAction requestSubAction =
+                  new Action(
+                      "Send Contact Request",
+                      ImageManager.getImageDescriptor(ImageManager.ELCL_CONTACT_ADD)) {
+                    @Override
+                    public void run() {
+                      contactsService.requestSubscription(contact);
+                      showNotification(
+                          "Contact Request Sent",
+                          "Sent a contact request to "
+                              + SarosAnnotation.resolveDisplayName(
+                                  contact.getBareJid(), contact.getDisplayableName())
+                              + ".");
+                    }
+                  };
+              manager.add(requestSubAction);
+              manager.add(new Separator());
+            }
+
             manager.add(getAction(OpenChatAction.ACTION_ID));
             manager.add(getAction(SendFileAction.ACTION_ID));
             manager.add(getAction(RenameContactAction.ACTION_ID));
@@ -533,12 +538,7 @@ public class SarosView extends ViewPart {
 
             if (participants.get(0).isLocal()) {
               manager.add(getAction(ChangeColorAction.ACTION_ID));
-
-              if (isHost) {
-                manager.add(getAction(ChangeWriteAccessAction.WriteAccess.ACTION_ID));
-
-                manager.add(getAction(ChangeWriteAccessAction.ReadOnly.ACTION_ID));
-              }
+              manager.add(getAction(ChangeNicknameAction.ACTION_ID));
             } else {
               if (isHost) {
                 manager.add(getAction(ChangeWriteAccessAction.WriteAccess.ACTION_ID));
@@ -553,6 +553,7 @@ public class SarosView extends ViewPart {
               manager.add(new Separator());
               manager.add(getAction(OpenChatAction.ACTION_ID));
               manager.add(getAction(SendFileAction.ACTION_ID));
+              manager.add(getAction(RenameContactAction.ACTION_ID));
             }
           }
         });
@@ -590,6 +591,12 @@ public class SarosView extends ViewPart {
   public void dispose() {
     super.dispose();
 
+    if (preferenceStore != null) {
+      preferenceStore.removePropertyChangeListener(propertyListener);
+    }
+    if (sarosSessionManager != null) {
+      sarosSessionManager.removeSessionLifecycleListener(sessionLifecycleListener);
+    }
     contactsService.removeListener(contactsUpdate);
 
     for (IAction action : registeredActions.values())
@@ -715,16 +722,28 @@ public class SarosView extends ViewPart {
     registerAction(new JumpToUserWithWriteAccessPositionAction());
     registerAction(new SendFileAction());
     registerAction(new ChangeColorAction());
+    registerAction(
+        new ChangeNicknameAction(
+            () -> {
+              if (sessionDisplay != null) {
+                ViewerUtils.refresh(sessionDisplay.getViewer(), true);
+              }
+            }));
     registerAction(new RemoveUserAction());
     registerAction(new RequestSessionInviteAction());
 
     // ContextMenus Roster/Contact list
-    registerAction(new SkypeAction());
-    registerAction(new RenameContactAction());
+    registerAction(
+        new RenameContactAction(
+            () -> {
+              if (sessionDisplay != null) {
+                ViewerUtils.refresh(sessionDisplay.getViewer(), true);
+              }
+            }));
     registerAction(new DeleteContactAction());
 
     // ContextMenus Both
-    registerAction(new OpenChatAction(chatRooms));
+    registerAction(new OpenChatAction());
 
     // Toolbar
     registerAction(new ChangeXMPPAccountAction());

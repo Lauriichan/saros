@@ -1,8 +1,11 @@
 package saros.editor.internal;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import org.apache.log4j.Logger;
 import org.eclipse.jface.preference.IPreferenceStore;
 import org.eclipse.jface.text.BadLocationException;
@@ -14,6 +17,7 @@ import org.eclipse.jface.text.source.Annotation;
 import org.eclipse.jface.text.source.IAnnotationModel;
 import org.eclipse.jface.text.source.ISourceViewer;
 import org.eclipse.jface.util.PropertyChangeEvent;
+import org.eclipse.swt.custom.StyledText;
 import org.eclipse.ui.IEditorInput;
 import org.eclipse.ui.IEditorPart;
 import org.eclipse.ui.texteditor.IDocumentProvider;
@@ -26,6 +30,7 @@ import saros.editor.annotations.ViewportAnnotation;
 import saros.editor.text.LineRange;
 import saros.editor.text.TextSelection;
 import saros.preferences.EclipsePreferenceConstants;
+import saros.preferences.PreferenceConstants;
 import saros.session.User;
 import saros.ui.util.SWTUtils;
 import saros.util.Predicate;
@@ -39,6 +44,8 @@ public class LocationAnnotationManager {
   private static final Logger log = Logger.getLogger(LocationAnnotationManager.class);
 
   private AnnotationModelHelper annotationModelHelper;
+
+  private final Set<StyledText> trackedWidgets = Collections.newSetFromMap(new WeakHashMap<>());
 
   private boolean fillUpEnabled;
 
@@ -61,6 +68,12 @@ public class LocationAnnotationManager {
    */
   public void propertyChange(final PropertyChangeEvent event, final Set<IEditorPart> allEditors) {
 
+    if (PreferenceConstants.REMOTE_NICKNAMES.equals(event.getProperty())
+        || PreferenceConstants.FAVORITE_SESSION_COLOR_HEX.equals(event.getProperty())) {
+      SWTUtils.runSafeSWTAsync(log, this::redrawCursorLabels);
+      return;
+    }
+
     if (!EclipsePreferenceConstants.SHOW_SELECTIONFILLUP_ANNOTATIONS.equals(event.getProperty()))
       return;
 
@@ -70,7 +83,11 @@ public class LocationAnnotationManager {
 
           @Override
           public void run() {
-            fillUpEnabled = Boolean.valueOf(event.getNewValue().toString());
+            Object raw = event.getNewValue();
+            if (raw == null) {
+              return;
+            }
+            fillUpEnabled = Boolean.valueOf(raw.toString());
 
             if (!fillUpEnabled) {
               Predicate<Annotation> predicate =
@@ -195,15 +212,30 @@ public class LocationAnnotationManager {
    */
   public void setSelection(IEditorPart editorPart, TextSelection selection, User source) {
 
-    if (!(editorPart instanceof ITextEditor)) return;
+    if (editorPart == null || selection == null || source == null) return;
 
-    ITextEditor textEditor = (ITextEditor) editorPart;
-    IDocumentProvider docProvider = textEditor.getDocumentProvider();
+    IAnnotationModel model = null;
+    ITextEditor textEditor = EditorAPI.getTextEditor(editorPart);
+    if (textEditor != null) {
+      IDocumentProvider docProvider = textEditor.getDocumentProvider();
+      if (docProvider != null) {
+        IEditorInput input = textEditor.getEditorInput();
+        if (input != null) {
+          model = docProvider.getAnnotationModel(input);
+        }
+      }
+    }
 
-    if (docProvider == null) return;
+    if (model == null) {
+      ITextViewer viewer = EditorAPI.getViewer(editorPart);
+      if (viewer instanceof ISourceViewer) {
+        model = ((ISourceViewer) viewer).getAnnotationModel();
+      }
+    }
 
-    IEditorInput input = textEditor.getEditorInput();
-    IAnnotationModel model = docProvider.getAnnotationModel(input);
+    if (model == null) {
+      model = annotationModelHelper.retrieveAnnotationModel(editorPart);
+    }
 
     if (model == null) return;
 
@@ -253,6 +285,7 @@ public class LocationAnnotationManager {
      * end of it.
      */
     setRemoteCursorAnnotation(source, new Position(offset + length), model);
+    redrawEditorForCursor(editorPart);
 
     if (fillUpEnabled) {
       setFillUpAnnotation(source, new Position(offset, length), model);
@@ -281,6 +314,59 @@ public class LocationAnnotationManager {
                     || annotation instanceof SelectionFillUpAnnotation
                     || annotation instanceof RemoteCursorAnnotation)
                 && ((SarosAnnotation) annotation).getSource().equals(user);
+          }
+        });
+    redrawEditorForCursor(editorPart);
+  }
+
+  /** Triggers a redraw of tracked editors so removed cursor pills clear immediately. */
+  public void clearUserEverywhere(User user) {
+    redrawCursorLabels();
+  }
+
+  /** Redraws all tracked editors so {@link saros.editor.annotations.RemoteCursorStrategy} repaints. */
+  public void redrawCursorLabels() {
+    redrawWidgets(new ArrayList<>(trackedWidgets));
+  }
+
+  /** Clears tracked editor widgets on session end. */
+  public void dispose() {
+    Collection<StyledText> snapshot = new ArrayList<>(trackedWidgets);
+    trackedWidgets.clear();
+    redrawWidgets(snapshot);
+  }
+
+  private void redrawWidgets(Collection<StyledText> widgets) {
+    if (widgets.isEmpty()) {
+      return;
+    }
+    Runnable task =
+        () -> {
+          for (StyledText st : widgets) {
+            if (st != null && !st.isDisposed()) {
+              st.redraw();
+            }
+          }
+        };
+    if (org.eclipse.swt.widgets.Display.getCurrent() != null) {
+      task.run();
+    } else {
+      SWTUtils.runSafeSWTAsync(log, task);
+    }
+  }
+
+  private void redrawEditorForCursor(IEditorPart editorPart) {
+    ITextViewer viewer = EditorAPI.getViewer(editorPart);
+    StyledText st = viewer != null ? viewer.getTextWidget() : null;
+    if (st == null || st.isDisposed()) {
+      return;
+    }
+    trackedWidgets.add(st);
+    SWTUtils.runSafeSWTAsync(
+        log,
+        () -> {
+          if (!st.isDisposed()) {
+            st.redraw();
           }
         });
   }

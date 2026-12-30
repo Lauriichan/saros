@@ -18,7 +18,7 @@ public class ChatLinePartnerChangeSeparator extends SimpleRoundedComposite {
   protected String username;
 
   public ChatLinePartnerChangeSeparator(Composite parent, String username, Color color, Date date) {
-    super(parent, SWT.BORDER);
+    super(parent, SWT.NONE);
     this.setBackground(color);
     this.username = username;
 

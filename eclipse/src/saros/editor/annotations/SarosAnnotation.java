@@ -1,5 +1,7 @@
 package saros.editor.annotations;
 
+import java.util.HashSet;
+import java.util.Set;
 import org.apache.log4j.Logger;
 import org.eclipse.jface.preference.IPreferenceStore;
 import org.eclipse.jface.preference.PreferenceConverter;
@@ -13,11 +15,17 @@ import org.eclipse.ui.texteditor.AbstractTextEditor;
 import org.eclipse.ui.texteditor.AnnotationPreference;
 import org.eclipse.ui.texteditor.AnnotationPreferenceLookup;
 import saros.communication.InfoManager;
+import saros.net.util.XMPPUtils;
+import saros.net.xmpp.JID;
 import saros.net.xmpp.contact.XMPPContact;
 import saros.net.xmpp.contact.XMPPContactsService;
+import saros.preferences.NicknameDisambiguator;
 import saros.preferences.PreferenceConstants;
 import saros.preferences.Preferences;
+import saros.session.ISarosSession;
+import saros.session.ISarosSessionManager;
 import saros.session.User;
+import saros.util.CoreUtils;
 
 /**
  * Abstract base class for {@link Annotation}s.
@@ -42,12 +50,22 @@ public abstract class SarosAnnotation extends Annotation {
   private static volatile Preferences colorPreferences;
   private static volatile InfoManager colorInfoManager;
   private static volatile XMPPContactsService colorContactsService;
+  private static volatile ISarosSessionManager colorSessionManager;
 
   public static void configureColorSources(
       Preferences preferences, InfoManager infoManager, XMPPContactsService contactsService) {
+    configureColorSources(preferences, infoManager, contactsService, colorSessionManager);
+  }
+
+  public static void configureColorSources(
+      Preferences preferences,
+      InfoManager infoManager,
+      XMPPContactsService contactsService,
+      ISarosSessionManager sessionManager) {
     colorPreferences = preferences;
     colorInfoManager = infoManager;
     colorContactsService = contactsService;
+    colorSessionManager = sessionManager;
   }
 
   /**
@@ -94,6 +112,102 @@ public abstract class SarosAnnotation extends Annotation {
     return getUserColor(user.getColorID());
   }
 
+  /** Returns the active selection blend ratio from preferences (falling back to 0.60). */
+  public static double getSelectionBlendRatio() {
+    return colorPreferences != null
+        ? colorPreferences.getSelectionBlendRatio()
+        : SELECTION_BLEND_RATIO;
+  }
+
+  /** Returns the active contribution blend ratio from preferences (falling back to 0.35). */
+  public static double getContributionBlendRatio() {
+    return colorPreferences != null
+        ? colorPreferences.getContributionBlendRatio()
+        : CONTRIBUTION_BLEND_RATIO;
+  }
+
+  /**
+   * Returns the configured local display name (custom nickname from preferences if non-empty, else
+   * {@code "Me"}).
+   */
+  public static String resolveLocalDisplayName() {
+    if (colorPreferences != null) {
+      return colorPreferences.getLocalDisplayName();
+    }
+    return "Me";
+  }
+
+  /**
+   * Resolves a remote user's display name using local nickname overrides first, then the XMPP
+   * roster nickname, and finally {@code fallback} (or the full bare JID).
+   */
+  public static String resolveDisplayName(JID jid, String fallback) {
+    if (jid == null) {
+      return fallback != null ? fallback : "";
+    }
+    if (colorPreferences != null) {
+      String override = colorPreferences.getRemoteNickname(jid);
+      if (!override.isEmpty()) {
+        return override;
+      }
+      if (colorContactsService != null) {
+        return colorPreferences.getDisplayName(jid, colorContactsService);
+      }
+    }
+    if (fallback != null && !fallback.isEmpty()) {
+      return fallback;
+    }
+    return XMPPUtils.getNickname(null, jid, jid.getBase());
+  }
+
+  /** Resolves a session {@link User}'s display name (local nickname or remote override first). */
+  public static String resolveUserDisplayName(User user) {
+    if (user == null) {
+      return "";
+    }
+    if (user.isLocal()) {
+      return resolveLocalDisplayName();
+    }
+    return resolveDisplayName(user.getJID(), CoreUtils.determineUserDisplayName(user));
+  }
+
+  /**
+   * Returns a deterministic disambiguation suffix ({@code "#1"}, {@code "#2"}, ...) when multiple
+   * known remote contacts or session participants share the same display name, or {@code ""} when
+   * unique (and always {@code ""} for the local user).
+   */
+  public static String resolveDisambiguationSuffix(JID targetJid) {
+    if (targetJid == null || colorPreferences == null) {
+      return "";
+    }
+    JID targetBare = targetJid.getBareJID();
+    ISarosSession session = colorSessionManager != null ? colorSessionManager.getSession() : null;
+    if (session != null && session.getLocalUser() != null && session.getLocalUser().getJID() != null) {
+      if (targetBare.equals(session.getLocalUser().getJID().getBareJID())) {
+        return "";
+      }
+    }
+
+    Set<JID> allJids = new HashSet<>();
+    if (colorContactsService != null) {
+      for (XMPPContact contact : colorContactsService.getAllContacts()) {
+        if (contact != null && contact.getBareJid() != null) {
+          allJids.add(contact.getBareJid());
+        }
+      }
+    }
+    if (session != null) {
+      for (User u : session.getUsers()) {
+        if (u != null && !u.isLocal() && u.getJID() != null) {
+          allJids.add(u.getJID().getBareJID());
+        }
+      }
+    }
+    allJids.add(targetBare);
+    return NicknameDisambiguator.getSuffix(
+        targetBare, allJids, jid -> colorPreferences.getDisplayName(jid, colorContactsService));
+  }
+
   /** Resolves a user's custom hex RGB from local preferences or remote {@link InfoManager}. */
   public static RGB resolveCustomHexRgb(User user) {
     if (user == null) {
@@ -102,17 +216,50 @@ public abstract class SarosAnnotation extends Annotation {
     if (user.isLocal() && colorPreferences != null) {
       return parseHexRgb(colorPreferences.getFavoriteColorHex());
     }
-    if (!user.isLocal() && colorInfoManager != null && colorContactsService != null) {
-      XMPPContact contact = colorContactsService.getContact(user.getJID().getBase()).orElse(null);
-      if (contact != null) {
+    if (!user.isLocal() && colorInfoManager != null) {
+      if (user.getJID() != null) {
         String hex =
             colorInfoManager
-                .getRemoteInfo(contact, PreferenceConstants.USER_COLOR_HEX_KEY)
+                .getRemoteInfo(user.getJID(), PreferenceConstants.USER_COLOR_HEX_KEY)
                 .orElse("");
-        return parseHexRgb(hex);
+        RGB rgb = parseHexRgb(hex);
+        if (rgb != null) {
+          return rgb;
+        }
+      }
+      if (colorContactsService != null && user.getJID() != null) {
+        XMPPContact contact = colorContactsService.getContact(user.getJID().getBase()).orElse(null);
+        if (contact != null) {
+          String hex =
+              colorInfoManager
+                  .getRemoteInfo(contact, PreferenceConstants.USER_COLOR_HEX_KEY)
+                  .orElse("");
+          return parseHexRgb(hex);
+        }
       }
     }
     return null;
+  }
+
+  /**
+   * Resets Eclipse's {@link EditorsUI} annotation colors for a single user {@code colorId} back to
+   * the defaults declared in {@code plugin.xml}.
+   */
+  public static void resetUserColorToDefault(int colorId) {
+    if (colorId < 0 || colorId >= SIZE) {
+      return;
+    }
+    IPreferenceStore store = EditorsUI.getPreferenceStore();
+    AnnotationPreferenceLookup lookup = EditorsUI.getAnnotationPreferenceLookup();
+    String[] types = {
+      SelectionAnnotation.TYPE, ContributionAnnotation.TYPE, ViewportAnnotation.TYPE
+    };
+    for (String type : types) {
+      AnnotationPreference ap = lookup.getAnnotationPreference(getNumberedType(type, colorId));
+      if (ap != null) {
+        store.setToDefault(ap.getColorPreferenceKey());
+      }
+    }
   }
 
   /**
@@ -131,13 +278,17 @@ public abstract class SarosAnnotation extends Annotation {
     RGB bg = getEditorBackgroundRgb();
 
     updateAnnotationPrefColor(
-        store, lookup, SelectionAnnotation.TYPE, colorId, blendRgb(bg, custom, SELECTION_BLEND_RATIO));
+        store,
+        lookup,
+        SelectionAnnotation.TYPE,
+        colorId,
+        blendRgb(bg, custom, getSelectionBlendRatio()));
     updateAnnotationPrefColor(
         store,
         lookup,
         ContributionAnnotation.TYPE,
         colorId,
-        blendRgb(bg, custom, CONTRIBUTION_BLEND_RATIO));
+        blendRgb(bg, custom, getContributionBlendRatio()));
     updateAnnotationPrefColor(store, lookup, ViewportAnnotation.TYPE, colorId, custom);
   }
 
@@ -163,7 +314,7 @@ public abstract class SarosAnnotation extends Annotation {
    * @return the corresponding color
    */
   public static Color getUserColor(int colorID) {
-    return getColor(ContributionAnnotation.TYPE, colorID);
+    return getColor(ViewportAnnotation.TYPE, colorID);
   }
 
   /**
@@ -203,11 +354,43 @@ public abstract class SarosAnnotation extends Annotation {
           "annotation '" + typeToLookup + "' does not have a default color");
 
     if (SelectionAnnotation.TYPE.equals(type)) {
-      rgb = blendRgb(getEditorBackgroundRgb(), rgb, SELECTION_BLEND_RATIO);
+      rgb = blendRgb(getEditorBackgroundRgb(), rgb, getSelectionBlendRatio());
     } else if (ContributionAnnotation.TYPE.equals(type)) {
-      rgb = blendRgb(getEditorBackgroundRgb(), rgb, CONTRIBUTION_BLEND_RATIO);
+      rgb = blendRgb(getEditorBackgroundRgb(), rgb, getContributionBlendRatio());
     }
 
+    return new Color(Display.getDefault(), rgb);
+  }
+
+  /**
+   * Returns the raw annotation color stored in {@link EditorsUI} (or its default from {@code
+   * plugin.xml}) without applying an additional blend pass. Used by {@link SelectionFillUpStrategy}
+   * so fill-up rectangles match {@code AnnotationPainter}'s {@link SelectionAnnotation} highlight
+   * pixel-for-pixel.
+   *
+   * <p><b>Important notice:</b> Every returned color instance allocates OS resources that need to
+   * be disposed with {@link Color#dispose()}!
+   */
+  public static Color getRawColor(final String type, final int colorId) {
+    final String typeToLookup = getNumberedType(type, colorId);
+    final AnnotationPreference ap =
+        EditorsUI.getAnnotationPreferenceLookup().getAnnotationPreference(typeToLookup);
+    if (ap == null) {
+      throw new IllegalArgumentException(
+          "could not read color value of annotation '"
+              + typeToLookup
+              + "' because it does not exists");
+    }
+
+    RGB rgb =
+        PreferenceConverter.getColor(EditorsUI.getPreferenceStore(), ap.getColorPreferenceKey());
+    if (rgb == PreferenceConverter.COLOR_DEFAULT_DEFAULT) { // NOPMD
+      rgb = ap.getColorPreferenceValue();
+    }
+    if (rgb == null) {
+      throw new IllegalArgumentException(
+          "annotation '" + typeToLookup + "' does not have a default color");
+    }
     return new Color(Display.getDefault(), rgb);
   }
 

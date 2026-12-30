@@ -6,6 +6,7 @@ import org.eclipse.core.resources.IResource;
 import saros.SarosPluginContext;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.ResourceConverter;
+import saros.filesystem.ShareSelectionFilter;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
@@ -39,7 +40,19 @@ public class ResourcePropertyTester extends PropertyTester {
       saros.filesystem.IResource wrappedResource =
           ResourceConverter.convertToResource(sharedReferencePoints, resource);
 
-      return session.isShared(wrappedResource);
+      return wrappedResource != null && session.isShared(wrappedResource);
+    }
+
+    if ("isInsideSharedReferencePoint".equals(property)) {
+      Set<IReferencePoint> sharedReferencePoints = session.getReferencePoints();
+      saros.filesystem.IResource wrappedResource =
+          ResourceConverter.convertToResource(sharedReferencePoints, resource);
+
+      if (wrappedResource == null
+          || wrappedResource.getType() == saros.filesystem.IResource.Type.REFERENCE_POINT) {
+        return false;
+      }
+      return !ShareSelectionFilter.isConfigFile(wrappedResource.getReferencePointRelativePath());
     }
 
     return false;

@@ -1,0 +1,522 @@
+{
+  "name": "saros-vscode",
+  "displayName": "Saros",
+  "description": "Real-time collaborative editing for VS Code and VSCodium powered by Saros.",
+  "version": "0.1.0",
+  "publisher": "saros-project",
+  "license": "GPL-2.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/saros-project/saros"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "saros",
+    "collaboration",
+    "pair programming",
+    "xmpp",
+    "vscodium"
+  ],
+  "activationEvents": [
+    "onView:saros.sessionContactsView",
+    "onView:saros.chatView",
+    "onCommand:saros.connectToggle"
+  ],
+  "main": "./dist/extension.js",
+  "icon": "media/saros-icon.png",
+  "extensionDependencies": [
+    "redhat.java"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "saros",
+          "title": "Saros",
+          "icon": "media/saros-logo.svg"
+        }
+      ]
+    },
+    "views": {
+      "saros": [
+        {
+          "id": "saros.sessionContactsView",
+          "name": "Saros"
+        },
+        {
+          "id": "saros.chatView",
+          "name": "Saros Chat",
+          "type": "webview"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "saros.connectToggle",
+        "title": "Connect / Disconnect",
+        "category": "Saros",
+        "icon": "media/icons/connect.png"
+      },
+      {
+        "command": "saros.connect",
+        "title": "Connect",
+        "category": "Saros",
+        "icon": "media/icons/connect.png"
+      },
+      {
+        "command": "saros.disconnect",
+        "title": "Disconnect",
+        "category": "Saros",
+        "icon": "media/icons/disconnected.png"
+      },
+      {
+        "command": "saros.accountDropdown",
+        "title": "Switch Account",
+        "category": "Saros",
+        "icon": "$(chevron-down)"
+      },
+      {
+        "command": "saros.addAccount",
+        "title": "Add XMPP Account...",
+        "category": "Saros",
+        "icon": "$(account)"
+      },
+      {
+        "command": "saros.manageAccounts",
+        "title": "Manage Accounts...",
+        "category": "Saros",
+        "icon": "$(account)"
+      },
+      {
+        "command": "saros.addContact",
+        "title": "Add Contact",
+        "category": "Saros",
+        "icon": "media/icons/contact_add_tsk.png"
+      },
+      {
+        "command": "saros.requestSubscription",
+        "title": "Send Contact Request",
+        "category": "Saros",
+        "icon": "media/icons/contact_add_tsk.png"
+      },
+      {
+        "command": "saros.changeColor",
+        "title": "Change Color",
+        "category": "Saros",
+        "icon": "media/icons/changecolor.png"
+      },
+      {
+        "command": "saros.changeNickname",
+        "title": "Change Nickname...",
+        "category": "Saros",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "saros.followToggle",
+        "title": "Follow / Unfollow",
+        "category": "Saros",
+        "icon": "media/icons/followmode.png"
+      },
+      {
+        "command": "saros.followUser",
+        "title": "Follow User",
+        "category": "Saros",
+        "icon": "media/icons/followmode.png"
+      },
+      {
+        "command": "saros.unfollowUser",
+        "title": "Stop Following",
+        "category": "Saros",
+        "icon": "media/icons/followmode.png"
+      },
+      {
+        "command": "saros.consistencyCheck",
+        "title": "Consistency Check",
+        "category": "Saros",
+        "icon": "media/icons/in_sync.png"
+      },
+      {
+        "command": "saros.leaveSession",
+        "title": "Leave Session",
+        "category": "Saros",
+        "icon": "media/icons/session_leave_modern.png"
+      },
+      {
+        "command": "saros.openSettings",
+        "title": "Settings",
+        "category": "Saros",
+        "icon": "media/icons/settings_modern.png"
+      },
+      {
+        "command": "saros.chooseCustomSound",
+        "title": "Choose Custom Sound...",
+        "category": "Saros",
+        "icon": "$(unmute)"
+      },
+      {
+        "command": "saros.shareFolder",
+        "title": "Share Workspace Folder...",
+        "category": "Saros",
+        "icon": "media/icons/session_add_contacts_tsk.png"
+      },
+      {
+        "command": "saros.openChat",
+        "title": "Open Chat",
+        "category": "Saros",
+        "icon": "media/icons/chat_misc.png"
+      },
+      {
+        "command": "saros.sendFile",
+        "title": "Send File...",
+        "category": "Saros",
+        "icon": "$(file-symlink-file)"
+      },
+      {
+        "command": "saros.jumpToUser",
+        "title": "Jump to Editing Position",
+        "category": "Saros",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "saros.grantWriteAccess",
+        "title": "Grant Write Access",
+        "category": "Saros",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "saros.restrictReadOnly",
+        "title": "Restrict to Read-Only Access",
+        "category": "Saros",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "saros.kickUser",
+        "title": "Remove from Session",
+        "category": "Saros",
+        "icon": "media/icons/contact_remove_tsk.png"
+      },
+      {
+        "command": "saros.renameContact",
+        "title": "Rename",
+        "category": "Saros",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "saros.removeContact",
+        "title": "Remove",
+        "category": "Saros",
+        "icon": "media/icons/contact_remove_tsk.png"
+      },
+      {
+        "command": "saros.openSharedFolder",
+        "title": "Reveal Shared Folder",
+        "category": "Saros"
+      },
+      {
+        "command": "saros.openSharedFile",
+        "title": "Open Shared File",
+        "category": "Saros"
+      },
+      {
+        "command": "saros.includeResource",
+        "title": "Add to Session",
+        "category": "Saros",
+        "enablement": "saros.inSession && resourcePath in saros.excludedResourcePaths"
+      },
+      {
+        "command": "saros.excludeResource",
+        "title": "Remove from Session",
+        "category": "Saros",
+        "enablement": "saros.inSession && resourcePath in saros.sharedResourcePaths"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "saros.connect",
+          "when": "view == saros.sessionContactsView && !saros.connected",
+          "group": "navigation@1"
+        },
+        {
+          "command": "saros.disconnect",
+          "when": "view == saros.sessionContactsView && saros.connected",
+          "group": "navigation@1"
+        },
+        {
+          "command": "saros.accountDropdown",
+          "when": "view == saros.sessionContactsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "saros.addContact",
+          "when": "view == saros.sessionContactsView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "saros.changeColor",
+          "when": "view == saros.sessionContactsView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "saros.followToggle",
+          "when": "view == saros.sessionContactsView",
+          "group": "navigation@5"
+        },
+        {
+          "command": "saros.consistencyCheck",
+          "when": "view == saros.sessionContactsView",
+          "group": "navigation@6"
+        },
+        {
+          "command": "saros.leaveSession",
+          "when": "view == saros.sessionContactsView",
+          "group": "navigation@7"
+        },
+        {
+          "command": "saros.openSettings",
+          "when": "view == saros.sessionContactsView",
+          "group": "navigation@8"
+        },
+        {
+          "command": "saros.manageAccounts",
+          "when": "view == saros.sessionContactsView",
+          "group": "1_accounts@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "saros.requestSubscription",
+          "when": "view == saros.sessionContactsView && (viewItem == saros.contact.canceled || viewItem == saros.contact.pending)",
+          "group": "1_session@0"
+        },
+        {
+          "command": "saros.shareFolder",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.contact(\\.|$)/",
+          "group": "1_session@1"
+        },
+        {
+          "command": "saros.openChat",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.contact(\\.|$)/",
+          "group": "1_session@2"
+        },
+        {
+          "command": "saros.sendFile",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.contact(\\.|$)/",
+          "group": "1_session@3"
+        },
+        {
+          "command": "saros.renameContact",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.contact(\\.|$)/",
+          "group": "2_manage@1"
+        },
+        {
+          "command": "saros.removeContact",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.contact(\\.|$)/",
+          "group": "2_manage@2"
+        },
+        {
+          "command": "saros.changeColor",
+          "when": "view == saros.sessionContactsView && viewItem == saros.participant.local",
+          "group": "1_appearance@1"
+        },
+        {
+          "command": "saros.changeNickname",
+          "when": "view == saros.sessionContactsView && viewItem == saros.participant.local",
+          "group": "1_appearance@2"
+        },
+        {
+          "command": "saros.followUser",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote\\.(write|readonly)$/",
+          "group": "1_session@1"
+        },
+        {
+          "command": "saros.unfollowUser",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote\\.(write|readonly)\\.followed$/",
+          "group": "1_session@1"
+        },
+        {
+          "command": "saros.jumpToUser",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote(\\.|$)/",
+          "group": "1_session@2"
+        },
+        {
+          "command": "saros.openChat",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote(\\.|$)/",
+          "group": "1_session@3"
+        },
+        {
+          "command": "saros.sendFile",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote(\\.|$)/",
+          "group": "1_session@4"
+        },
+        {
+          "command": "saros.renameContact",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote(\\.|$)/",
+          "group": "1_session@5"
+        },
+        {
+          "command": "saros.grantWriteAccess",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote\\.readonly(\\.|$)/ && saros.isHost",
+          "group": "2_host@1"
+        },
+        {
+          "command": "saros.restrictReadOnly",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote\\.write(\\.|$)/ && saros.isHost",
+          "group": "2_host@1"
+        },
+        {
+          "command": "saros.kickUser",
+          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.participant\\.remote(\\.|$)/ && saros.isHost",
+          "group": "2_host@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "saros.includeResource",
+          "when": "saros.inSession && (resourcePath in saros.sharedResourcePaths || resourcePath in saros.excludedResourcePaths)",
+          "group": "saros@1"
+        },
+        {
+          "command": "saros.excludeResource",
+          "when": "saros.inSession && (resourcePath in saros.sharedResourcePaths || resourcePath in saros.excludedResourcePaths)",
+          "group": "saros@2"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Saros",
+      "properties": {
+        "saros.autoConnect": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Auto-connect on startup using this IDE's default account from the shared `~/.saros/config.dat`. [Open Saros Accounts Manager…](command:saros.manageAccounts) · [Open Color & Highlight Tint Picker…](command:saros.changeColor)"
+        },
+        "saros.nickname": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Local display nickname shown in Saros and Chat (defaults to `\"Me\"` when empty)."
+        },
+        "saros.colorHex": {
+          "type": "string",
+          "default": "#4A90E2",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "markdownDescription": "Your Saros user highlight color in `#RRGGBB` format. [Open Color & Highlight Tint Picker…](command:saros.changeColor)"
+        },
+        "saros.highlightTintPercent": {
+          "type": "integer",
+          "default": 60,
+          "minimum": 10,
+          "maximum": 100,
+          "markdownDescription": "Opacity percent (`10..100`) for collaborative selection highlights (contribution tint scales proportionally). [Open Color & Highlight Tint Picker…](command:saros.changeColor)"
+        },
+        "saros.alwaysUseSarosSelectionColor": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Always use Saros color for editor selections (even outside sessions). [Open Color & Highlight Tint Picker…](command:saros.changeColor)"
+        },
+        "saros.showContributionHighlights": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show contribution highlight tints for remote edits in the editor."
+        },
+        "saros.instantSessionStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Prefer instant session start when sharing projects."
+        },
+        "saros.autoStopEmptySession": {
+          "type": "string",
+          "enum": [
+            "prompt",
+            "always",
+            "never"
+          ],
+          "default": "prompt",
+          "description": "Behavior when all remote participants leave a session you host."
+        },
+        "saros.enableNotifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show popup notifications for session, chat, and contact events."
+        },
+        "saros.soundEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Play sound notifications for Saros events."
+        },
+        "saros.sound.onMessageSent": {
+          "type": "boolean",
+          "default": true,
+          "description": "Play sound when a chat message is sent (requires saros.soundEnabled)."
+        },
+        "saros.sound.onMessageReceived": {
+          "type": "boolean",
+          "default": true,
+          "description": "Play sound when a chat message is received (requires saros.soundEnabled)."
+        },
+        "saros.sound.onContactOnline": {
+          "type": "boolean",
+          "default": true,
+          "description": "Play sound when a contact comes online (requires saros.soundEnabled)."
+        },
+        "saros.sound.onContactOffline": {
+          "type": "boolean",
+          "default": true,
+          "description": "Play sound when a contact goes offline (requires saros.soundEnabled)."
+        },
+        "saros.sound.file.messageSent": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Custom audio file (`.wav`, `.aiff`, `.au`) for outgoing chat messages; leave empty for built-in default. [Browse & Preview…](command:saros.chooseCustomSound)"
+        },
+        "saros.sound.file.messageReceived": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Custom audio file (`.wav`, `.aiff`, `.au`) for incoming chat messages; leave empty for built-in default. [Browse & Preview…](command:saros.chooseCustomSound)"
+        },
+        "saros.sound.file.contactOnline": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Custom audio file (`.wav`, `.aiff`, `.au`) when a contact comes online; leave empty for built-in default. [Browse & Preview…](command:saros.chooseCustomSound)"
+        },
+        "saros.sound.file.contactOffline": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Custom audio file (`.wav`, `.aiff`, `.au`) when a contact goes offline; leave empty for built-in default. [Browse & Preview…](command:saros.chooseCustomSound)"
+        },
+        "saros.forceIbb": {
+          "type": "boolean",
+          "default": false,
+          "description": "Force XMPP In-Band Bytestreams (relay-only) for session data transfers."
+        },
+        "saros.lspJarPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override path to saros.lsp.jar. When empty, the bundled server/saros.lsp.jar is used."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc --noEmit && node esbuild.mjs",
+    "package": "tsc --noEmit && node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "vsix": "vsce package --no-dependencies -o saros-vscode.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  }
+}

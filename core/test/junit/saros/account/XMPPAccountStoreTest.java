@@ -390,4 +390,75 @@ public class XMPPAccountStoreTest {
     XMPPAccount found = store.findAccount("");
     assertNull(found);
   }
+
+  @Test
+  public void testPerIdeDefaultAccountSharesAccountFile() throws IOException {
+    File sharedFile = File.createTempFile("saros_shared_accounts_", ".dat");
+    sharedFile.deleteOnExit();
+
+    // Seed shared config.dat with two accounts (alice is activeAccountIndex=0 in config.dat)
+    XMPPAccountStore seed = new XMPPAccountStore();
+    seed.setAccountFile(sharedFile, null);
+    seed.createAccount("alice", "pw1", "example.com", "", 0, true, true);
+    seed.createAccount("bob", "pw2", "example.com", "", 0, true, true);
+
+    saros.preferences.PreferenceStore eclipsePrefs = new saros.preferences.PreferenceStore();
+    saros.preferences.PreferenceStore intellijPrefs = new saros.preferences.PreferenceStore();
+
+    XMPPAccountStore eclipseStore = new XMPPAccountStore();
+    eclipseStore.setPreferenceStore(eclipsePrefs);
+    eclipseStore.setAccountFile(sharedFile, null);
+
+    XMPPAccountStore intellijStore = new XMPPAccountStore();
+    intellijStore.setPreferenceStore(intellijPrefs);
+    intellijStore.setAccountFile(sharedFile, null);
+
+    // One-time migration from config.dat when preference store is empty
+    assertEquals("alice", eclipseStore.getDefaultAccount().getUsername());
+    assertEquals("alice@example.com",
+        eclipsePrefs.getString(saros.preferences.PreferenceConstants.DEFAULT_ACCOUNT_JID));
+    assertEquals("alice", intellijStore.getDefaultAccount().getUsername());
+
+    // Change IntelliJ default to bob without affecting Eclipse
+    XMPPAccount bobInIntellij = intellijStore.findAccount("bob@example.com");
+    intellijStore.setDefaultAccount(bobInIntellij);
+    assertEquals("bob@example.com",
+        intellijPrefs.getString(saros.preferences.PreferenceConstants.DEFAULT_ACCOUNT_JID));
+
+    // Reload both IDEs from the same shared file
+    XMPPAccountStore eclipseReloaded = new XMPPAccountStore();
+    eclipseReloaded.setPreferenceStore(eclipsePrefs);
+    eclipseReloaded.setAccountFile(sharedFile, null);
+
+    XMPPAccountStore intellijReloaded = new XMPPAccountStore();
+    intellijReloaded.setPreferenceStore(intellijPrefs);
+    intellijReloaded.setAccountFile(sharedFile, null);
+
+    assertEquals("alice", eclipseReloaded.getDefaultAccount().getUsername());
+    assertEquals("bob", intellijReloaded.getDefaultAccount().getUsername());
+  }
+
+  @Test
+  public void testRenamingAndDeletingDefaultUpdatesPreferenceStore() throws IOException {
+    File sharedFile = File.createTempFile("saros_pref_sync_", ".dat");
+    sharedFile.deleteOnExit();
+
+    saros.preferences.PreferenceStore prefs = new saros.preferences.PreferenceStore();
+    XMPPAccountStore prefStore = new XMPPAccountStore();
+    prefStore.setPreferenceStore(prefs);
+    prefStore.setAccountFile(sharedFile, null);
+
+    XMPPAccount alice = prefStore.createAccount("alice", "pw", "example.com", "", 0, true, true);
+    assertEquals("alice@example.com",
+        prefs.getString(saros.preferences.PreferenceConstants.DEFAULT_ACCOUNT_JID));
+
+    prefStore.changeAccountData(alice, "alice2", "pw", "example.com", "", 0, true, true);
+    assertEquals("alice2@example.com",
+        prefs.getString(saros.preferences.PreferenceConstants.DEFAULT_ACCOUNT_JID));
+
+    prefStore.deleteAccount(alice);
+    assertNull(prefStore.getDefaultAccount());
+    assertEquals("",
+        prefs.getString(saros.preferences.PreferenceConstants.DEFAULT_ACCOUNT_JID));
+  }
 }

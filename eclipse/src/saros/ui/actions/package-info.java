@@ -32,8 +32,6 @@
  *   <li>the {@link saros.ui.actions.RenameContactAction} allows to rename a contact in the contact
  *       list.
  *   <li>the {@link saros.ui.actions.SendFileAction} allows a user to send a file to a session user.
- *   <li>the {@link saros.ui.actions.SkypeAction} calls the {@link saros.communication.SkypeManager}
- *       to call a contact for Skype.
  * </ul>
  */
 package saros.ui.actions;

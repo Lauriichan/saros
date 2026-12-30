@@ -40,4 +40,48 @@ public class PreferencesColorHexTest {
     prefs.setFavoriteColorHex("invalid");
     assertEquals("", prefs.getFavoriteColorHex());
   }
+
+  @Test
+  public void testLocalNicknameAndDisplayName() {
+    PreferenceStore store = new PreferenceStore();
+    Preferences prefs = new Preferences(store) {};
+
+    assertEquals("", prefs.getLocalNickname());
+    assertEquals("Me", prefs.getLocalDisplayName());
+
+    prefs.setLocalNickname("  Laura  ");
+    assertEquals("Laura", prefs.getLocalNickname());
+    assertEquals("Laura", prefs.getLocalDisplayName());
+    assertEquals("Laura", store.getString(PreferenceConstants.LOCAL_NICKNAME));
+
+    prefs.setLocalNickname("   ");
+    assertEquals("", prefs.getLocalNickname());
+    assertEquals("Me", prefs.getLocalDisplayName());
+
+    prefs.setLocalNickname(null);
+    assertEquals("Me", prefs.getLocalDisplayName());
+  }
+
+  @Test
+  public void testHighlightTintPercentAndBlendRatios() {
+    PreferenceStore store = new PreferenceStore();
+    Preferences prefs = new Preferences(store) {};
+
+    assertEquals(60, prefs.getHighlightTintPercent());
+    assertEquals(0.60, prefs.getSelectionBlendRatio(), 0.0001);
+    assertEquals(0.348, prefs.getContributionBlendRatio(), 0.0001);
+
+    prefs.setHighlightTintPercent(80);
+    assertEquals(80, prefs.getHighlightTintPercent());
+    assertEquals(0.80, prefs.getSelectionBlendRatio(), 0.0001);
+    assertEquals(0.464, prefs.getContributionBlendRatio(), 0.0001);
+
+    prefs.setHighlightTintPercent(5);
+    assertEquals(10, prefs.getHighlightTintPercent());
+
+    prefs.setHighlightTintPercent(150);
+    assertEquals(100, prefs.getHighlightTintPercent());
+    assertEquals(1.0, prefs.getSelectionBlendRatio(), 0.0001);
+    assertEquals(0.58, prefs.getContributionBlendRatio(), 0.0001);
+  }
 }

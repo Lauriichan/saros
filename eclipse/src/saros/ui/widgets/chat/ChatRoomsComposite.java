@@ -41,6 +41,8 @@ import saros.net.xmpp.contact.IContactsUpdate.UpdateType;
 import saros.net.xmpp.contact.XMPPContact;
 import saros.net.xmpp.contact.XMPPContactsService;
 import saros.preferences.EclipsePreferenceConstants;
+import saros.preferences.PreferenceConstants;
+import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
@@ -60,8 +62,6 @@ import saros.util.ThreadUtils;
 public class ChatRoomsComposite extends ListExplanatoryComposite {
 
   private static final Logger log = Logger.getLogger(ChatRoomsComposite.class);
-
-  static final Color WHITE = Display.getDefault().getSystemColor(SWT.COLOR_WHITE);
 
   /** Default image for ChatView. */
   public static final Image chatViewImage = ImageManager.getImage("icons/view16/chat_misc.png");
@@ -106,6 +106,8 @@ public class ChatRoomsComposite extends ListExplanatoryComposite {
 
   @Inject private IPreferenceStore preferenceStore;
 
+  @Inject private Preferences preferences;
+
   @Inject private XMPPContactsService contactsService;
 
   private final IPropertyChangeListener propertyChangeListener =
@@ -113,6 +115,31 @@ public class ChatRoomsComposite extends ListExplanatoryComposite {
 
         @Override
         public void propertyChange(PropertyChangeEvent event) {
+          String prop = event.getProperty();
+          if (PreferenceConstants.REMOTE_NICKNAMES.equals(prop)
+              || PreferenceConstants.LOCAL_NICKNAME.equals(prop)
+              || PreferenceConstants.FAVORITE_SESSION_COLOR_HEX.equals(prop)) {
+            boolean colorChanged = PreferenceConstants.FAVORITE_SESSION_COLOR_HEX.equals(prop);
+            SWTUtils.runSafeSWTAsync(
+                log,
+                () -> {
+                  if (ChatRoomsComposite.this.isDisposed()) return;
+                  for (CTabItem tab : chatRooms.getItems()) {
+                    if (tab.getControl() instanceof ChatControl) {
+                      ChatControl cc = (ChatControl) tab.getControl();
+                      cc.updateDisplayNames();
+                      if (colorChanged) {
+                        cc.updateColors();
+                      }
+                    }
+                    if (tab.getData() instanceof IChat) {
+                      tab.setText(getChatTabName((IChat) tab.getData()));
+                    }
+                  }
+                });
+            return;
+          }
+
           if (!EclipsePreferenceConstants.USE_IRC_STYLE_CHAT_LAYOUT.equals(event.getProperty()))
             return;
 
@@ -410,11 +437,10 @@ public class ChatRoomsComposite extends ListExplanatoryComposite {
 
     setLayout(new FillLayout());
 
-    chatRooms = new CTabFolder(this, SWT.BOTTOM);
+    chatRooms = new CTabFolder(this, SWT.TOP | SWT.FLAT);
     setContentControl(chatRooms);
 
-    chatRooms.setSimple(true);
-    chatRooms.setBorderVisible(true);
+    chatRooms.setBorderVisible(false);
 
     /*
      * TODO: The user can open and close Views as he wishes. This means that
@@ -486,7 +512,7 @@ public class ChatRoomsComposite extends ListExplanatoryComposite {
   }
 
   private CTabItem createChatTab(IChat chat) {
-    ChatControl control = new ChatControl(this, chat, chatRooms, SWT.BORDER, WHITE, 2);
+    ChatControl control = new ChatControl(this, chat, chatRooms, SWT.NONE, null, 2);
 
     CTabItem chatTab;
 
@@ -498,6 +524,8 @@ public class ChatRoomsComposite extends ListExplanatoryComposite {
     chatTab.setData(chat);
     chatTab.setControl(control);
     chatTab.addDisposeListener(disposeListener);
+
+    saros.ui.widgets.chat.parts.IRCStyleChatDisplay.applyThemeColors(control);
 
     return chatTab;
   }
@@ -632,7 +660,9 @@ public class ChatRoomsComposite extends ListExplanatoryComposite {
     if (chat instanceof MultiUserChat) return Messages.ChatRoomsComposite_roundtable;
     else {
       JID jid = chat.getParticipants().iterator().next();
-      return XMPPUtils.getNickname(null, jid, jid.getBase());
+      return preferences != null
+          ? preferences.getDisplayName(jid, contactsService)
+          : XMPPUtils.getNickname(null, jid, jid.getBase());
     }
   }
 }

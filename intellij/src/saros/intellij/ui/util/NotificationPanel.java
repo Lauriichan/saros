@@ -6,7 +6,9 @@ import com.intellij.notification.NotificationGroupManager;
 import com.intellij.notification.NotificationType;
 import com.intellij.notification.Notifications;
 import org.apache.log4j.Logger;
+import org.jetbrains.annotations.Nullable;
 import saros.SarosPluginContext;
+import saros.intellij.preferences.IntelliJPreferences;
 import saros.intellij.runtime.EDTExecutor;
 import saros.repackaged.picocontainer.annotations.Inject;
 
@@ -18,8 +20,10 @@ public class NotificationPanel {
 
   @Inject private static UIProjectUtils projectUtils;
 
-  static {
-    SarosPluginContext.initComponent(new NotificationPanel());
+  private static void ensureInjected() {
+    if (projectUtils == null) {
+      SarosPluginContext.initComponent(new NotificationPanel());
+    }
   }
 
   private NotificationPanel() {}
@@ -41,7 +45,18 @@ public class NotificationPanel {
    */
   private static void showNotification(
       NotificationType notificationType, String message, String title) {
+    if (!shouldShowNotification(notificationType, IntelliJPreferences.getActiveInstance())) {
+      log.info(
+          "Suppressing notification (popup notifications disabled) - "
+              + notificationType
+              + ": "
+              + title
+              + " - "
+              + message);
+      return;
+    }
 
+    ensureInjected();
     projectUtils.runWithProject(
         (project) -> {
           log.info("Showing notification - " + notificationType + ": " + title + " - " + message);
@@ -53,6 +68,14 @@ public class NotificationPanel {
 
           EDTExecutor.invokeLater(() -> Notifications.Bus.notify(notification, project));
         });
+  }
+
+  static boolean shouldShowNotification(
+      NotificationType notificationType, @Nullable IntelliJPreferences prefs) {
+    if (notificationType == NotificationType.ERROR) {
+      return true;
+    }
+    return prefs == null || prefs.isBalloonNotificationEnabled();
   }
 
   /**
