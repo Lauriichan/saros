@@ -46,6 +46,8 @@ import saros.lsp.protocol.SarosProtocol.InviteParams;
 import saros.lsp.protocol.SarosProtocol.JumpToUserResponse;
 import saros.lsp.protocol.SarosProtocol.NegotiationIdParams;
 import saros.lsp.protocol.SarosProtocol.OkResponse;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergeApplyParams;
+import saros.lsp.protocol.SarosProtocol.PreSyncResolveParams;
 import saros.lsp.protocol.SarosProtocol.PreferencesInfo;
 import saros.lsp.protocol.SarosProtocol.ResourceStatesResponse;
 import saros.lsp.protocol.SarosProtocol.RespondFileTransferParams;
@@ -324,6 +326,16 @@ public class SarosLanguageServer implements ISarosLanguageServer, ISarosLanguage
   @Override
   public CompletableFuture<OkResponse> declineResources(NegotiationIdParams params) {
     return rpcService.declineResources(params);
+  }
+
+  @Override
+  public CompletableFuture<OkResponse> preSyncResolve(PreSyncResolveParams params) {
+    return rpcService.preSyncResolve(params);
+  }
+
+  @Override
+  public CompletableFuture<OkResponse> preSyncMergeApply(PreSyncMergeApplyParams params) {
+    return rpcService.preSyncMergeApply(params);
   }
 
   @Override

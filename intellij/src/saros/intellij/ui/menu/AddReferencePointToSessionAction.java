@@ -14,12 +14,16 @@ import saros.core.ui.util.CollaborationUtils;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.ShareSelectionFilter;
 import saros.filesystem.ShareSelectionRegistry;
+import saros.intellij.IntellijApplicationLifecycle;
 import saros.intellij.SarosComponent;
+import saros.intellij.context.SharedIDEContext;
 import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.ui.Messages;
 import saros.intellij.ui.dialogs.ShareResourcesDialog;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.util.NotificationPanel;
+import saros.session.ISarosSession;
+import saros.session.ISarosSessionManager;
 
 /**
  * An action that adds an additional directory (including from another open IntelliJ project window)
@@ -31,8 +35,8 @@ public class AddReferencePointToSessionAction extends AnAction {
 
   public AddReferencePointToSessionAction() {
     super(
-        "Add to Saros Session",
-        "Add this directory to the currently running Saros session",
+        "Add Project to Session",
+        "Add this project/directory to the currently running Saros session",
         IconManager.SESSIONS_ICON);
   }
 
@@ -75,6 +79,21 @@ public class AddReferencePointToSessionAction extends AnAction {
     }
 
     ShareSelectionRegistry.setFilter(referencePoint, filter);
+    try {
+      ISarosSessionManager sessionManager =
+          IntellijApplicationLifecycle.getInstance()
+              .getSarosContext()
+              .getComponent(ISarosSessionManager.class);
+      ISarosSession session = sessionManager != null ? sessionManager.getSession() : null;
+      if (session != null) {
+        SharedIDEContext ideContext = session.getComponent(SharedIDEContext.class);
+        if (ideContext != null) {
+          ideContext.attachProject(project);
+        }
+      }
+    } catch (RuntimeException ignored) {
+      // Safe to ignore if lifecycle unavailable
+    }
     CollaborationUtils.addResourcesToSession(
         Collections.<IReferencePoint>singleton(referencePoint));
   }

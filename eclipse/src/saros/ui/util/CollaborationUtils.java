@@ -18,6 +18,7 @@ import org.eclipse.core.resources.IContainer;
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IResource;
 import org.eclipse.core.runtime.CoreException;
+import org.eclipse.core.runtime.IPath;
 import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.core.runtime.IStatus;
 import org.eclipse.core.runtime.Status;
@@ -34,6 +35,7 @@ import saros.filesystem.IReferencePoint;
 import saros.filesystem.ResourceConverter;
 import saros.filesystem.ShareSelectionFilter;
 import saros.filesystem.ShareSelectionRegistry;
+import saros.negotiation.presync.LocalSyncStateStore;
 import saros.net.xmpp.JID;
 import saros.repackaged.picocontainer.annotations.Inject;
 import saros.session.ISarosSession;
@@ -98,6 +100,8 @@ public class CollaborationUtils {
               ISarosSession session = sessionManager.getSession();
 
               if (session == null) return Status.CANCEL_STATUS;
+
+              registerLocalSyncBindings(session, referencePoints);
 
               sessionManager.invite(participantsToAdd, getSessionDescription(session));
 
@@ -213,7 +217,31 @@ public class CollaborationUtils {
           }
 
           sessionManager.addReferencePointsToSession(referencePoints);
+          registerLocalSyncBindings(session, referencePoints);
         });
+  }
+
+  private static void registerLocalSyncBindings(
+      ISarosSession session, Set<IReferencePoint> referencePoints) {
+    if (session == null || referencePoints == null || session.getLocalUser() == null) {
+      return;
+    }
+    String localBareJid = session.getLocalUser().getJID().getBase();
+    LocalSyncStateStore store = LocalSyncStateStore.getDefaultInstance();
+    for (IReferencePoint refPoint : referencePoints) {
+      IContainer delegate = ResourceConverter.getDelegate(refPoint);
+      IPath location = delegate != null ? delegate.getLocation() : null;
+      if (location == null) {
+        continue;
+      }
+      String refPointId = session.getReferencePointId(refPoint);
+      if (refPointId == null || refPointId.isEmpty()) {
+        refPointId = refPoint.getName();
+      }
+      store.registerBinding(
+          refPoint,
+          new LocalSyncStateStore.Binding(localBareJid, refPointId, location.toFile().toPath()));
+    }
   }
 
   /**

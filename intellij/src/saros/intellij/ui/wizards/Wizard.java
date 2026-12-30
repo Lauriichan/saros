@@ -144,7 +144,7 @@ public abstract class Wizard extends JDialog {
 
     setLocationRelativeTo(getParent());
 
-    wizardPageModel.goToFirstPage();
+    goToPage(wizardPageModel.getFirstPage());
   }
 
   /**
@@ -284,7 +284,7 @@ public abstract class Wizard extends JDialog {
    *
    * <p>FIXME: Replace back, current and next page fields by index of current page and calculation
    */
-  private static class WizardPageModel {
+  static class WizardPageModel {
     private final Map<Object, AbstractWizardPage> pageMap =
         new HashMap<Object, AbstractWizardPage>();
     private final List<AbstractWizardPage> pageList = new ArrayList<AbstractWizardPage>();
@@ -326,6 +326,10 @@ public abstract class Wizard extends JDialog {
      */
     public void setBackPage(AbstractWizardPage backPage) {
       this.backPage = backPage;
+    }
+
+    public AbstractWizardPage getFirstPage() {
+      return pageList.isEmpty() ? null : pageList.get(0);
     }
 
     public void goToFirstPage() {

@@ -1,6 +1,6 @@
 # Architecture & Specification: `saros.core`
 
-> As-built specification of the platform-neutral core module **`saros.core`** (`Bundle-SymbolicName: saros.core`, `Bundle-Version: 17.0.0`), shared by **Eclipse 2026-12**, **IntelliJ IDEA 2026.3**, **VS Code / VSCodium** (via `saros.lsp`), and the planned **Standalone Server**.
+> As-built specification of the platform-neutral core module **`saros.core`** (`Bundle-SymbolicName: saros.core`, `Bundle-Version: 17.1.0`), shared by **Eclipse 2026-12**, **IntelliJ IDEA 2026.3**, **VS Code / VSCodium** (via `saros.lsp`), and the planned **Standalone Server**.
 >
 > *Planned extensions and cross-cutting concepts are documented separately in [`IDE_CONCEPT.md`](IDE_CONCEPT.md), [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md), and [`../server/CONCEPT.md`](../server/CONCEPT.md).*
 
@@ -21,7 +21,7 @@
 ### 1.1 Runtime & Build Foundations
 - **Runtime environment:** Java 25 (`Bundle-RequiredExecutionEnvironment: JavaSE-25`, `sourceCompatibility = targetCompatibility = JavaVersion.VERSION_25`).
 - **Build system:** Gradle **`9.9.4`** (multi-project build configured in `settings.gradle.kts` with prefix `saros.*`: `:saros.core`, `:saros.eclipse`, `:saros.intellij`, `:saros.lsp`, `:saros.server`, `:saros.stf`, `:saros.stf.test`).
-- **Core artifact & version:** `saros.core` (`core_version = "17.0.0"` in `core/META-INF/MANIFEST.MF`). `core/build.gradle.kts` applies `java-library` and the OSGi bundle plugin (`saros.gradle.eclipse.plugin`), exposing both the OSGi bundle JAR (with bundled `releaseDep` libraries under `lib/`) and `:saros.core:plainJar`.
+- **Core artifact & version:** `saros.core` (`core_version = "17.1.0"` in `core/META-INF/MANIFEST.MF`). `core/build.gradle.kts` applies `java-library` and the OSGi bundle plugin (`saros.gradle.eclipse.plugin`), exposing both the OSGi bundle JAR (with bundled `releaseDep` libraries under `lib/`) and `:saros.core:plainJar`.
 - **Key bundled dependencies:** Smack `3.4.1` / `smackx-3.4.1` (with local patches under `core/patches/`), relocated PicoContainer `2.11.2`, XStream `1.4.19`, Log4j2 `2.18.0` (including the Log4j 1.2 bridge), Commons IO/Lang3/Codec, `jmdns`, `xpp3`, `libidn`, and `weupnp`.
 
 ### 1.2 Dependency Injection (PicoContainer) & Context Separation
@@ -31,7 +31,7 @@ The core architecture strictly separates the long-lived **application context** 
 |---|---|---|
 | Container lifecycle | `ContainerContext` | Initializes PicoContainer (caching + lifecycle, `ConstructorInjection` + `AnnotatedFieldInjection`), registers packet extension providers (`installPacketExtensionProviders()`), initializes `XMPPAccountStore` (`~/.saros/config.dat` + optional `IPreferenceStore`), and creates child containers for sessions. |
 | Global core context | `CoreContextFactory` | Registers platform-neutral singletons: `ConnectionHandler`, `InfoManager`, `VersionManager`, `MultiUserChatService`, `SingleUserChatService`, `SarosSessionManager`, `XMPPAccountStore`, `ColorIDSetStorage`, `SessionNegotiationFactory`, `AdditionalResourceDataFactory`, negotiation hooks (`SessionNegotiationHookManager`, `ColorNegotiationHook`, `ResourceNegotiationTypeHook`), networking layer (`XMPPConnectionService`, `DataTransferManager`, `IBBStreamService`, `Socks5StreamService`, `XMPPReceiver`, `XMPPTransmitter`, `SubscriptionHandler`, `XMPPContactsService`, `XMPPFileTransferManager`), `RemoteProgressManager`, `DispatchThreadContext`, and observables (`FileReplacementInProgressObservable`, `IsInconsistentObservable`). |
-| Session context | `SarosCoreSessionContextFactory` | Creates session-scoped components for each active session (partially role-specific for host vs. client): `ResourceNegotiationFactory`, `ConcurrentDocumentServer` (host) / `ConcurrentDocumentClient`, `HeartbeatDispatcher`, `ServerSessionTimeoutHandler` / `ClientSessionTimeoutHandler`, `ConsistencyWatchdogServer` + `ConsistencyWatchdogHandler` (host) / `ConsistencyWatchdogClient`, XStream converters (`ResourceTransportWrapperConverter`, `UserConverter`), `ActivityHandler`, `ActivitySequencer`, `ChangeColorManager`, `DeletionAcknowledgmentDispatcher`, `FollowModeManager`, `FollowModeBroadcaster`, `LeaveAndKickHandler`, `PermissionManager`, `SessionInfoExchange`, `StopManager`, `UserEditorStateManager`, and `UserInformationHandler`. Platform-specific components are added by subclasses via `createNonCoreComponents(...)`. |
+| Session context | `SarosCoreSessionContextFactory` | Creates session-scoped components for each active session (partially role-specific for host vs. client): `ResourceNegotiationFactory`, `ConcurrentDocumentServer` (host) / `ConcurrentDocumentClient`, `HeartbeatDispatcher`, `ServerSessionTimeoutHandler` / `ClientSessionTimeoutHandler`, `ConsistencyWatchdogServer` + `ConsistencyWatchdogHandler` (host) / `ConsistencyWatchdogClient`, XStream converters (`ResourceTransportWrapperConverter`, `UserConverter`), `ActivityHandler`, `ActivitySequencer`, `ChangeColorManager`, `DeletionAcknowledgmentDispatcher`, `FollowModeManager`, `FollowModeBroadcaster`, `LeaveAndKickHandler`, `PermissionManager`, `SessionInfoExchange`, `ShareSelectionManager`, `StopManager`, `SyncStateTracker`, `UserEditorStateManager`, and `UserInformationHandler`. Platform-specific components are added by subclasses via `createNonCoreComponents(...)`. Session components that collaborate with `ShareSelectionManager` during startup receive it via **constructor injection** (rather than calling `SarosSession.getComponent(...)` inside `start()`, which intentionally returns `null` while `SarosSession.starting == true`). |
 
 ### 1.3 Threading & UI Abstraction (`UISynchronizer`)
 `saros.core` has zero dependency on SWT, Swing, or VS Code APIs. All UI-thread hops go through the **`UISynchronizer`** interface:
@@ -55,7 +55,7 @@ This fork routes all data transfers **exclusively through the XMPP server (relay
   - `stunServer = null` (**no STUN discovery**)
   - *Note:* The legacy `IStunService`/`IUPnPService` bindings remain registered in `CoreContextFactory` for DI/API compatibility, but `configure(...)` never activates them.
 - **Active transports (`DataTransferManager` / `IConnectionManager`):**
-  1. **Mediated SOCKS5 Proxy (`Socks5StreamService`):** Uses the SOCKS5 relay proxy provided by the XMPP server (e.g., Openfire *File Transfer Proxy*, TCP `7777`), including wrapping for unidirectional server bytestreams.
+  1. **Mediated SOCKS5 Proxy (`Socks5StreamService`):** Uses the SOCKS5 relay proxy provided by the XMPP server (e.g., Openfire *File Transfer Proxy*, TCP `7777`) symmetrically in **both** `establishBinaryChannel` and `acceptNewRequest` — accepting the mediated session directly without initiating a reverse P2P response connection or sending the legacy `0x1A` bidirectional test byte.
   2. **In-Band Bytestreams (`IBBStreamService`):** Automatic fallback when no mediated SOCKS5 proxy is reachable.
   3. **Forced IBB (`PreferenceConstants.FORCE_IBB_CONNECTIONS`):** In `ConnectionHandler.connectXMPPInternal(...)`, sets both `FileTransferNegotiator.IBB_ONLY = true` and `connectionManager.setServices(IConnectionManager.IBB_SERVICE)`.
 
@@ -100,9 +100,16 @@ This fork routes all data transfers **exclusively through the XMPP server (relay
 
 ## 4. Session, Jupiter/OT, Negotiation & Consistency Engine
 
-### 4.1 Session Lifecycle (`ISarosSessionManager`, `SarosSession`, `UserInformationHandler`)
+### 4.1 Session Lifecycle, Keep-Alive Fast-Path & Timeouts
 - **`ISarosSessionManager` / `SarosSessionManager`:** Starts (`startSession`), joins (`joinSession`), stops (`stopSession`), invites (`invite`), shares reference points (`startSharingReferencePoints`, `addReferencePointsToSession`), and notifies `ISessionLifecycleListener`.
+  - **`terminateNegotiations(SessionEndReason)`:** Cancels active session and resource negotiations using reason-specific messages and peer-notification options: `LOCAL_USER_LEFT` -> `(null, CancelOption.NOTIFY_PEER)`, `HOST_LEFT` / `KICKED` -> `(null, CancelOption.DO_NOT_NOTIFY_PEER)`, and `CONNECTION_LOST` (or any other non-manual reason) -> `("Connection lost", CancelOption.NOTIFY_PEER)`.
+  - **Departed-peer cleanup:** An `ISessionListener` attached in `startSession` (and removed in `stopSession`) listens to `userLeft(User)` and cancels any active `ResourceNegotiation` whose `getPeer()` strictly matches the departed full JID via `localCancel(null, CancelOption.DO_NOT_NOTIFY_PEER)`.
 - **`SarosSession`:** Holds participants (`ConcurrentHashMap<JID, User>`), `SharedReferencePointMapper`, `ActivityQueuer`, `ActivityHandler`, `ActivitySequencer`, `SessionListenerDispatch`, and `StopManager`. When host user-list synchronization fails inside `addUser(User)`, rollback runs `activitySequencer.unregisterUser(user)`, `participants.remove(jid)`, **and `user.setInSession(false)`**.
+  - **`stop(SessionEndReason)` notification & fallback:** Calls `notifyParticipants()` on both `SessionEndReason.LOCAL_USER_LEFT` and `SessionEndReason.CONNECTION_LOST` (skipping `HOST_LEFT` and `KICKED`), attempting `transmitter.send(SESSION_CONNECTION_ID, user.getJID(), leaveExtension)` (`LeaveSessionExtension`) and falling back to XMPP `<message>` delivery (`transmitter.sendPacketExtension(user.getJID(), leaveExtension)`) on `IOException`.
+- **`XMPPReceiver` keep-alive fast-path:** Implements `Disposable` and runs a dedicated single-threaded daemon executor (`saros-KeepAliveDispatch`) with its own `MXParser` instance (`keepAliveParser`, never shared with `parser`). `PingExtension` and `PongExtension` packets and `BinaryXMPPExtension` payloads bypass `DispatchThreadContext` so heavy activity/transfer processing cannot starve session keep-alives.
+- **`SessionTimeoutHandler`, `ClientSessionTimeoutHandler` & `ServerSessionTimeoutHandler`:**
+  - Defaults: **`PING_PONG_TIMEOUT = 60_000L`** (60 s), **`PING_PONG_UPDATE_DELAY = 10_000L`** (10 s), and **`PRESENCE_OFFLINE_GRACE_MS = 2_000L`** (2 s grace after an `unavailable` presence matching the peer's exact full JID, canceled by a ping, pong, or `available` presence).
+  - `ServerSessionTimeoutHandler` wakes its watchdog immediately on non-local `userJoined` (no missed wakeup) and dispatches per-user `PingExtension` sends asynchronously on a daemon cached executor (`saros-server-ping-sender-*`, guarded by `inFlightPings` and shut down on `stop()`) so one stalled client never starves pings to other participants.
 - **`UserInformationHandler`:**
   - **`USER_LIST_SYNCHRONIZE_TIMEOUT = 30000L`** (30 s, sized for relay/IBB latency and 3+ participant joins).
   - **Fault-isolated update loop:** In `handleUserListUpdate(Packet)`, both `session.addUser(user)` and `session.removeUser(user)` are wrapped in `try { ... } catch (RuntimeException e)` with error logging so one listener error never aborts the loop before `sendUserListConfirmation(fromJID)`.
@@ -112,10 +119,13 @@ This fork routes all data transfers **exclusively through the XMPP server (relay
 - Session and resource negotiations (`SessionNegotiation`, `IncomingSessionNegotiation`, `OutgoingSessionNegotiation`, `ResourceNegotiation`, etc.) extend the abstract base class **`Negotiation`**.
 - **Immediate deduplication:** `AtomicBoolean peerNotifiedOfCancellation` guards `notifyCancellationOnce(SarosCancellationException)` — the peer is notified exactly once when the cause is a `LocalCancellationException` with `CancelOption.NOTIFY_PEER`. Calls from `localCancel(...)` (even before `accept()`) and `terminate(...)` never send duplicate cancel packets; `CancelOption.DO_NOT_NOTIFY_PEER` suppresses notification.
 - **Lock-free callbacks & network I/O:** Both `terminate(Exception)` and `checkCancellation(CancelOption)` mutate internal state under `synchronized (this)` only, and invoke `notifyCancellationListeners(...)`, `notifyTerminated(currentListener)`, and `notifyCancellationOnce(...)` (network send) **outside** the monitor. `removeCancelListener(...)` removes listeners from the `CopyOnWriteArrayList`.
+- **Session-end / peer-departure coordination:** Combined with `SarosSessionManager.terminateNegotiations(SessionEndReason)` and `userLeft` cancellation (see § 4.1), spurious `"canceled the resource sharing"` popups during connection loss, host exit, kicks, or peer departure are avoided.
 
 ### 4.3 Real-Time Text Synchronization (Jupiter / OT) & Remote Editor State
 - **Jupiter / Operational Transformation (`saros.concurrent.jupiter`):** `Algorithm`, `Jupiter`, `JupiterDocumentServer`, `JupiterVectorTime`, `GOTOInclusionTransformation`, and text operations (`InsertOperation`, `DeleteOperation`, `SplitOperation`, `TimestampOperation`, `NoOperation`) enable conflict-free concurrent editing.
-- **`UserEditorStateManager`:** Passive `IActivityConsumer` tracking each remote participant's (`User`) open files, text selections, and viewports (`UserEditorState` / `EditorState`) — backing *Follow Mode*, *Jump to Editing Position*, and active-file entries in the session tree.
+- **`UserEditorStateManager` & unified Saros editor event contract:** Passive `IActivityConsumer` tracking each remote participant's (`User`) open files, text selections, and viewports (`UserEditorState` / `EditorState`) — backing *Follow Mode*, *Jump to Editing Position*, and active-file entries in the session tree.
+  - **Authoritative state transitions:** Only `EditorActivity(ACTIVATED, file)` (or `ACTIVATED(null)` for non-shared / unfocused editors) and `EditorActivity(CLOSED, file)` mutate a remote user's active file; `TextSelectionActivity` and `ViewportActivity` never override `activeEditor`.
+  - **Producer safety net:** Explicit tab/window focus changes emit `ACTIVATED(file)` or `ACTIVATED(null)`, and producers emit `ACTIVATED(file)` before `TextSelectionActivity` / `TextEditActivity` when the active file differs. Background document opens and background viewport scrolls never hijack `locallyActiveEditor`.
 
 ### 4.4 Consistency Watchdog & Line-Ending Normalization
 - **`ConsistencyWatchdogServer`:** Periodically (10 s) checksums (`DocumentChecksum`) all locally and remotely open files on the host (`calculateChecksums()` is package-private for tests). Beyond `exists -> !exists`, `updateChecksum(...)` also detects the inverse case (`length == NOT_AVAILABLE && hash == NOT_AVAILABLE && file.exists()`), marking the entry dirty and recomputing it.
@@ -135,7 +145,7 @@ All IDE adapters and `saros.lsp` implement the interfaces under `saros.filesyste
 ### 5.2 `GitIgnoreMatcher`
 Lightweight `.gitignore` matcher with modification-time caching (`FileTime`): supports comments (`#`), negation (`!`), directory-only rules (`/`), anchored vs. unanchored paths, `*`/`?`/`**` globs, and parent-directory traversal for root and nested `.gitignore` files.
 
-### 5.3 `ShareSelectionFilter` & `ShareSelectionRegistry`
+### 5.3 `ShareSelectionFilter`, `ShareSelectionRegistry`, `ShareSelectionActivity`, `LocalBackupUtil` & Pre-Sync (`17.1.0`)
 - **Immutable, thread-safe override filter (`ShareSelectionFilter`):**
   - `.sarosignore` (`CONFIG_FILE_NAME`) at any directory level is **always** ignored (`isConfigFile(...) == true`) and never transferred or deleted.
   - Supports explicit `include:` and `exclude:` paths, `excludeUnlistedRootFiles` (root allowlist), and `excludeUnlistedDirs` (allowlists from nested `<subDir>/.sarosignore` files).
@@ -146,8 +156,11 @@ Lightweight `.gitignore` matcher with modification-time caching (`FileTime`): su
 - **Registry (`ShareSelectionRegistry`):**
   - Maps each `IReferencePoint` to its active `ShareSelectionFilter` (`setFilter`, `getFilter`, `clearFilter`, `applyFilter`).
   - `includeResource(IReferencePoint, Path, Path)` and `excludeResource(IReferencePoint, Path, Path)` serialize read-modify-write-save under a private `UPDATE_LOCK`, lazily load any existing filter from disk, update the registry, and persist `.sarosignore`.
-
-> **Planned extension (Pre-Sync):** The unified 3-way Pre-Sync workflow (`localCurrent` / `localBase` / `remoteCurrent`, `SyncBaseline`, `PreSyncPlan`) is specified in [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md).
+- **Session-wide include/exclude (`ShareSelectionActivity` & `ShareSelectionManager`):**
+  - `ShareSelectionActivity` propagates `INCLUDE` / `EXCLUDE` changes across participants (registered in `IActivityReceiver` and `ActivitiesExtension`).
+  - `ShareSelectionManager` (session-scoped, registered in `SarosCoreSessionContextFactory` and constructor-injected into platform filesystem consumers so `start()` never hits `SarosSession.starting == true`) tracks pending remote includes, coordinates `.sarosignore` persistence via `referencePointRootResolver`, and clears Jupiter / editor / watchdog / sync-state tracking on exclude/reset. (`ConsistencyWatchdogClient` is looked up optionally via `session.getComponent(...)` because it is absent on the host.)
+- **Safe local backups (`LocalBackupUtil`):** Provides `contentDiffers(...)`, `nextAvailableBackupRelativePath(...)`, and `createLocalBackup(...)`, which registers the `<filename>.backup` path in `ShareSelectionRegistry` / `.sarosignore` **strictly before** writing bytes to disk so backups remain permanently unsynced and are never broadcast to peers.
+- **3-way Pre-Sync engine (`saros.negotiation.presync`, implemented in `17.1.0`):** `PreSyncPlanner`, `PreSyncPlan` (`PULL`, `PUSH`, `EXCLUDE_LOCAL`, `MERGE`), `PreSyncMergeItem`, `PreSyncMergeHelper` (bounded LCS hunk diff/merge with 2,000,000-cell fallback), `LocalSyncStateStore`, and `SyncStateTracker` are live in `17.1.0` — see [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md) for the complete specification.
 
 ---
 
@@ -199,5 +212,5 @@ Java 25-safe playback via `javax.sound.sampled` (`AudioSystem`, `AudioInputStrea
 ## 8. Related Specifications
 
 - [`IDE_CONCEPT.md`](IDE_CONCEPT.md) — Shared UI, editor, dialog, and settings contract across Eclipse, IntelliJ, and VS Code / VSCodium (`saros.lsp`).
-- [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md) — Planned unified 3-way Pre-Sync and offline divergence workflow (P2P + Server).
+- [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md) — Unified 3-way Pre-Sync & manual `MERGE` workflow (implemented in `17.1.0` for P2P; server offline sync planned).
 - [`../server/CONCEPT.md`](../server/CONCEPT.md) — Planned headless Standalone Saros Host Server (roles, ACLs, audit log, snapshots/rollback, Pterodactyl CLI).

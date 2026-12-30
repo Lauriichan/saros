@@ -41,6 +41,7 @@ import saros.activities.FolderCreatedActivity;
 import saros.activities.FolderDeletedActivity;
 import saros.communication.InfoManager;
 import saros.communication.connection.ConnectionHandler;
+import saros.concurrent.management.ConcurrentDocumentClient;
 import saros.context.ContainerContext;
 import saros.editor.remote.EditorState;
 import saros.editor.remote.UserEditorStateManager;
@@ -48,6 +49,7 @@ import saros.filesystem.IFile;
 import saros.filesystem.IFolder;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
+import saros.filesystem.LocalBackupUtil;
 import saros.filesystem.ShareSelectionFilter;
 import saros.filesystem.ShareSelectionRegistry;
 import saros.lsp.chat.LspChatManager;
@@ -106,6 +108,14 @@ import saros.lsp.protocol.SarosProtocol.NegotiationIdParams;
 import saros.lsp.protocol.SarosProtocol.OkResponse;
 import saros.lsp.protocol.SarosProtocol.ParticipantInfo;
 import saros.lsp.protocol.SarosProtocol.Position;
+import saros.lsp.protocol.SarosProtocol.PreSyncEntryInfo;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergeApplyParams;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergeHunkInfo;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergeItemInfo;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergePromptNotification;
+import saros.lsp.protocol.SarosProtocol.PreSyncProjectInfo;
+import saros.lsp.protocol.SarosProtocol.PreSyncPromptNotification;
+import saros.lsp.protocol.SarosProtocol.PreSyncResolveParams;
 import saros.lsp.protocol.SarosProtocol.PreferencesInfo;
 import saros.lsp.protocol.SarosProtocol.ResourceStatesResponse;
 import saros.lsp.protocol.SarosProtocol.RespondFileTransferParams;
@@ -132,6 +142,16 @@ import saros.negotiation.ResourceNegotiation;
 import saros.negotiation.ResourceNegotiationData;
 import saros.negotiation.SessionNegotiation;
 import saros.negotiation.additional_resource_data.ProjectType;
+import saros.negotiation.presync.FileSyncResolution;
+import saros.negotiation.presync.FileSyncStatus;
+import saros.negotiation.presync.LocalSyncStateStore;
+import saros.negotiation.presync.PreSyncAnalysis;
+import saros.negotiation.presync.PreSyncFileEntry;
+import saros.negotiation.presync.PreSyncMergeHelper;
+import saros.negotiation.presync.PreSyncMergeItem;
+import saros.negotiation.presync.PreSyncPlan;
+import saros.negotiation.presync.PreSyncPlanner;
+import saros.negotiation.presync.SyncBaseline;
 import saros.net.ConnectionState;
 import saros.net.xmpp.IConnectionListener;
 import saros.net.xmpp.JID;
@@ -154,6 +174,7 @@ import saros.session.ISarosSessionManager;
 import saros.session.ISessionLifecycleListener;
 import saros.session.ISessionListener;
 import saros.session.SessionEndReason;
+import saros.session.ShareSelectionManager;
 import saros.session.User;
 import saros.util.PathUtils;
 
@@ -189,11 +210,14 @@ public class SarosRpcService {
   private volatile InfoManager infoManager;
   private volatile ISarosSessionManager sessionManager;
   private volatile LspEditorManager standaloneEditorManager;
+  private volatile LocalSyncStateStore syncStateStore;
 
   private final Map<String, XMPPAccount> accountsById = new ConcurrentHashMap<>();
   private final Map<String, IncomingSessionNegotiation> incomingInvites = new ConcurrentHashMap<>();
   private final Map<String, AbstractIncomingResourceNegotiation> incomingResources =
       new ConcurrentHashMap<>();
+  private final Map<String, PendingPreSync> pendingPreSync = new ConcurrentHashMap<>();
+  private final Map<String, PendingPreSyncMerge> pendingPreSyncMerges = new ConcurrentHashMap<>();
   private final Map<String, XMPPFileTransferRequest> incomingFileTransfers =
       new ConcurrentHashMap<>();
   private final Map<String, String> remoteColorsByBareJid = new ConcurrentHashMap<>();
@@ -233,6 +257,7 @@ public class SarosRpcService {
     this.chatManager = chatManager;
     this.standaloneEditorManager = new LspEditorManager(null, clientBridge);
     this.standaloneEditorManager.setOnRemoteEditorStateChanged(this::pushSessionChanged);
+    this.standaloneEditorManager.setOnResourceTreeChanged(this::pushResourceStatesChanged);
   }
 
   /** Injects an {@link XMPPAccountStore} for standalone unit testing. */
@@ -248,6 +273,79 @@ public class SarosRpcService {
       this.lastAccountFileMtime =
           accountFile != null && accountFile.isFile() ? accountFile.lastModified() : -1L;
     }
+  }
+
+  private static final int MAX_PRE_SYNC_PREVIEW_BYTES = 32 * 1024;
+
+  private static final class PendingPreSync {
+    final String negotiationId;
+    final AbstractIncomingResourceNegotiation negotiation;
+    final Map<String, LspReferencePoint> referencePoints;
+    final Map<String, Path> targetDirs;
+    final Map<String, ShareSelectionFilter> filters;
+    final Map<String, LocalSyncStateStore.Binding> bindings;
+    final Map<String, PreSyncAnalysis> analyses;
+
+    PendingPreSync(
+        String negotiationId,
+        AbstractIncomingResourceNegotiation negotiation,
+        Map<String, LspReferencePoint> referencePoints,
+        Map<String, Path> targetDirs,
+        Map<String, ShareSelectionFilter> filters,
+        Map<String, LocalSyncStateStore.Binding> bindings,
+        Map<String, PreSyncAnalysis> analyses) {
+      this.negotiationId = negotiationId;
+      this.negotiation = negotiation;
+      this.referencePoints = referencePoints;
+      this.targetDirs = targetDirs;
+      this.filters = filters;
+      this.bindings = bindings;
+      this.analyses = analyses;
+    }
+  }
+
+  private static final class PendingPreSyncMerge {
+    final String mergeSessionId;
+    final Map<String, PreSyncMergeItem> itemsByKey = new ConcurrentHashMap<>();
+    final Map<String, LocalSyncStateStore.Binding> bindings;
+    final Map<String, LspReferencePoint> referencePoints;
+    final Map<String, Path> targetDirs;
+
+    PendingPreSyncMerge(
+        String mergeSessionId,
+        List<PreSyncMergeItem> items,
+        Map<String, LocalSyncStateStore.Binding> bindings,
+        Map<String, LspReferencePoint> referencePoints,
+        Map<String, Path> targetDirs) {
+      this.mergeSessionId = mergeSessionId;
+      this.bindings = bindings != null ? new HashMap<>(bindings) : new HashMap<>();
+      this.referencePoints =
+          referencePoints != null ? new HashMap<>(referencePoints) : new HashMap<>();
+      this.targetDirs = targetDirs != null ? new HashMap<>(targetDirs) : new HashMap<>();
+      for (PreSyncMergeItem item : items) {
+        itemsByKey.put(mergeItemKey(item.getReferencePointId(), item.getPortablePath()), item);
+      }
+    }
+  }
+
+  private static String mergeItemKey(String rpId, String portableRelPath) {
+    return (rpId == null ? "" : rpId) + "\0" + (portableRelPath == null ? "" : portableRelPath);
+  }
+
+  /** Injects a custom {@link LocalSyncStateStore} for isolated unit testing. */
+  public void setSyncStateStore(LocalSyncStateStore syncStateStore) {
+    this.syncStateStore = syncStateStore;
+  }
+
+  private LocalSyncStateStore effectiveSyncStateStore() {
+    LocalSyncStateStore override = this.syncStateStore;
+    return override != null ? override : LocalSyncStateStore.getDefaultInstance();
+  }
+
+  /** Injects an {@link InfoManager} for standalone unit testing and registers its listener. */
+  public void setInfoManager(InfoManager infoManager) {
+    this.infoManager = infoManager;
+    registerInfoListener();
   }
 
   /** Injects an {@link ISarosSessionManager} for standalone unit testing. */
@@ -288,6 +386,7 @@ public class SarosRpcService {
       this.standaloneEditorManager.setPreferences(this.preferences);
       this.standaloneEditorManager.setContactsService(this.contactsService);
       this.standaloneEditorManager.setOnRemoteEditorStateChanged(this::pushSessionChanged);
+      this.standaloneEditorManager.setOnResourceTreeChanged(this::pushResourceStatesChanged);
     }
 
     registerListeners();
@@ -358,38 +457,7 @@ public class SarosRpcService {
       fileTransferManager.setDefaultHandler(this::handleIncomingFileTransfer);
     }
 
-    if (infoManager != null) {
-      infoManager.addJidInfoListener(
-          (jid, key, value) -> {
-            if (INFO_COLOR_HEX.equals(key) && jid != null) {
-              JID bareJid = jid.getBareJID();
-              String bare = bareJid.toString();
-              String normalized = Preferences.normalizeHexColor(value);
-              if (!normalized.isEmpty()) {
-                remoteColorsByBareJid.put(bare, normalized);
-                if (chatManager != null) {
-                  chatManager.updateColor(bare, normalized);
-                }
-                String rosterNick = lookupContactNickname(bare);
-                String nick =
-                    preferences != null
-                        ? preferences.getDisplayName(bareJid, contactsService)
-                        : rosterNick;
-                if (chatManager != null && nick != null) {
-                  String effectiveNick = nick.equals(bare) ? "" : nick;
-                  chatManager.updateNickname(bare, effectiveNick);
-                }
-                String resolvedNick =
-                    preferences != null && !preferences.getRemoteNickname(bareJid).isEmpty()
-                        ? preferences.getRemoteNickname(bareJid)
-                        : rosterNick;
-                bridgeHolder.bridge.notifyColorChanged(
-                    new ColorChangedNotification(bare, normalized, resolvedNick, false));
-                pushSessionChanged();
-              }
-            }
-          });
-    }
+    registerInfoListener();
 
     if (sessionManager != null) {
       registerNegotiationHandler();
@@ -450,6 +518,11 @@ public class SarosRpcService {
               if (sessionEm != null) {
                 sessionEm.setOnRemoteEditorStateChanged(
                     () -> runAsync("remoteEditorState", SarosRpcService.this::pushSessionChanged));
+                sessionEm.setOnResourceTreeChanged(
+                    () ->
+                        runAsync(
+                            "resourceTreeChanged",
+                            SarosRpcService.this::pushResourceStatesChanged));
               }
               boolean isHost = session.isHost();
               runAsync(
@@ -466,6 +539,7 @@ public class SarosRpcService {
             @Override
             public void sessionEnded(ISarosSession session, SessionEndReason reason) {
               followTargetJid = null;
+              pendingPreSyncMerges.clear();
               runAsync(
                   "sessionEnded",
                   () -> {
@@ -478,6 +552,44 @@ public class SarosRpcService {
             }
           });
     }
+  }
+
+  private void registerInfoListener() {
+    if (infoManager == null) {
+      return;
+    }
+    infoManager.addJidInfoListener(
+        (jid, key, value) -> {
+          if (INFO_COLOR_HEX.equals(key) && jid != null) {
+            JID bareJid = jid.getBareJID();
+            String bare = bareJid.toString();
+            String normalized = Preferences.normalizeHexColor(value);
+            if (!normalized.isEmpty()) {
+              remoteColorsByBareJid.put(bare, normalized);
+              if (chatManager != null) {
+                chatManager.updateColor(bare, normalized);
+              }
+              String rosterNick = lookupContactNickname(bare);
+              String nick =
+                  preferences != null
+                      ? preferences.getDisplayName(bareJid, contactsService)
+                      : rosterNick;
+              if (chatManager != null && nick != null) {
+                String effectiveNick = nick.equals(bare) ? "" : nick;
+                chatManager.updateNickname(bare, effectiveNick);
+              }
+              String resolvedNick =
+                  preferences != null && !preferences.getRemoteNickname(bareJid).isEmpty()
+                      ? preferences.getRemoteNickname(bareJid)
+                      : rosterNick;
+              bridgeHolder.bridge.notifyColorChanged(
+                  new ColorChangedNotification(bare, normalized, resolvedNick, false));
+              if (sessionManager != null && sessionManager.getSession() != null) {
+                pushSessionChanged();
+              }
+            }
+          }
+        });
   }
 
   private void runAsync(String label, Runnable task) {
@@ -989,6 +1101,13 @@ public class SarosRpcService {
   public CompletableFuture<OkResponse> disconnectAccount(EmptyParams params) {
     return CompletableFuture.supplyAsync(
         () -> {
+          if (sessionManager != null && sessionManager.getSession() != null) {
+            try {
+              sessionManager.stopSession(SessionEndReason.LOCAL_USER_LEFT);
+            } catch (RuntimeException e) {
+              log.warn("Failed to leave active session before disconnecting", e);
+            }
+          }
           if (connectionHandler != null) {
             connectionHandler.disconnect();
           }
@@ -1398,8 +1517,19 @@ public class SarosRpcService {
     if (workspace != null && params != null && params.folderPath != null) {
       Path dir = Paths.get(params.folderPath).toAbsolutePath().normalize();
       LspReferencePoint refPoint = workspace.registerReferencePoint(params.name, dir);
-      if (params.excludedPaths != null) {
-        ShareTreeBuilder.saveExcludedPaths(refPoint, dir, params.excludedPaths);
+      if (params.includedPaths != null
+          || params.excludedPaths != null
+          || params.excludeUnlistedRootFiles != null) {
+        boolean excludeUnlisted =
+            params.excludeUnlistedRootFiles == null || params.excludeUnlistedRootFiles;
+        if (params.includedPaths != null) {
+          ShareTreeBuilder.saveSelection(
+              refPoint, dir, params.includedPaths, params.excludedPaths, excludeUnlisted);
+        } else if (excludeUnlisted) {
+          ShareTreeBuilder.saveExcludedPaths(refPoint, dir, params.excludedPaths);
+        } else {
+          ShareTreeBuilder.saveSelection(refPoint, dir, null, params.excludedPaths, false);
+        }
       } else {
         loadAndRegisterExistingFilter(refPoint, dir);
       }
@@ -1547,7 +1677,7 @@ public class SarosRpcService {
       IncomingSessionNegotiation neg = incomingInvites.remove(params.negotiationId);
       if (neg != null) {
         try {
-          neg.localCancel("Declined by user", NegotiationTools.CancelOption.NOTIFY_PEER);
+          neg.localCancel(null, NegotiationTools.CancelOption.NOTIFY_PEER);
         } catch (RuntimeException e) {
           log.warn("Failed to cancel incoming session invitation " + params.negotiationId, e);
         }
@@ -1588,7 +1718,16 @@ public class SarosRpcService {
         }
       }
     }
-    ShareTreeBuilder.saveExcludedPaths(refPoint, root, params.excludedPaths);
+    boolean excludeUnlisted =
+        params.excludeUnlistedRootFiles == null || params.excludeUnlistedRootFiles;
+    if (params.includedPaths != null) {
+      ShareTreeBuilder.saveSelection(
+          refPoint, root, params.includedPaths, params.excludedPaths, excludeUnlisted);
+    } else if (excludeUnlisted) {
+      ShareTreeBuilder.saveExcludedPaths(refPoint, root, params.excludedPaths);
+    } else {
+      ShareTreeBuilder.saveSelection(refPoint, root, null, params.excludedPaths, false);
+    }
     return CompletableFuture.completedFuture(new SetShareFilterResponse(true, true));
   }
 
@@ -1606,7 +1745,13 @@ public class SarosRpcService {
     if (neg == null) {
       return CompletableFuture.completedFuture(new OkResponse(false, "Resource offer not found"));
     }
-    Map<String, IReferencePoint> mapping = new HashMap<>();
+    Map<String, LspReferencePoint> referencePoints = new HashMap<>();
+    Map<String, Path> targetDirs = new HashMap<>();
+    Map<String, ShareSelectionFilter> filters = new HashMap<>();
+    Map<String, LocalSyncStateStore.Binding> bindings = new HashMap<>();
+    String peerBare =
+        neg.getPeer() != null ? neg.getPeer().getBareJID().toString() : "";
+
     for (Map.Entry<String, String> entry : params.folderMappings.entrySet()) {
       if (entry.getValue() == null || entry.getValue().isBlank()) {
         return CompletableFuture.completedFuture(
@@ -1620,7 +1765,7 @@ public class SarosRpcService {
             new OkResponse(false, "Could not create directory " + target + ": " + e.getMessage()));
       }
       LspReferencePoint refPoint = workspace.registerReferencePoint(null, target);
-      boolean appliedExplicitFilter = false;
+      ShareSelectionFilter appliedFilter = null;
       if (params.filters != null && params.filters.containsKey(entry.getKey())) {
         SelectionFilterParams fp = params.filters.get(entry.getKey());
         if (fp != null) {
@@ -1628,25 +1773,602 @@ public class SarosRpcService {
           if (!filter.isEmpty()) {
             ShareSelectionRegistry.setFilter(refPoint, filter);
             ShareSelectionFilter.save(target, filter);
-            appliedExplicitFilter = true;
+            appliedFilter = filter;
           }
         }
       }
-      if (!appliedExplicitFilter) {
-        loadAndRegisterExistingFilter(refPoint, target);
+      if (appliedFilter == null) {
+        ShareSelectionFilter existing = ShareSelectionFilter.load(target);
+        if (existing != null) {
+          ShareSelectionRegistry.setFilter(refPoint, existing);
+          appliedFilter = existing;
+        } else {
+          ShareSelectionFilter defaultFilter =
+              buildDefaultIncomingFilter(neg.getResourceNegotiationData(entry.getKey()));
+          ShareSelectionRegistry.setFilter(refPoint, defaultFilter);
+          ShareSelectionFilter.save(target, defaultFilter);
+          appliedFilter = defaultFilter;
+        }
       }
-      mapping.put(entry.getKey(), refPoint);
+      referencePoints.put(entry.getKey(), refPoint);
+      targetDirs.put(entry.getKey(), target);
+      filters.put(entry.getKey(), appliedFilter);
+      bindings.put(entry.getKey(), new LocalSyncStateStore.Binding(peerBare, entry.getKey(), target));
+    }
+
+    return CompletableFuture.completedFuture(
+        analyzeAndDispatchPreSync(
+            params.negotiationId, neg, referencePoints, targetDirs, filters, bindings));
+  }
+
+  public CompletableFuture<OkResponse> preSyncResolve(PreSyncResolveParams params) {
+    if (params == null || params.negotiationId == null || params.negotiationId.isBlank()) {
+      return CompletableFuture.completedFuture(new OkResponse(false, "Missing negotiationId"));
+    }
+    PendingPreSync pending = pendingPreSync.remove(params.negotiationId);
+    if (pending == null) {
+      return CompletableFuture.completedFuture(new OkResponse(false, "Pre-sync prompt not found"));
+    }
+    String action = params.action == null ? "" : params.action.trim().toUpperCase(Locale.ROOT);
+    switch (action) {
+      case "CANCEL":
+        try {
+          pending.negotiation.localCancel(null, NegotiationTools.CancelOption.NOTIFY_PEER);
+        } catch (RuntimeException e) {
+          log.warn("Failed to cancel pre-sync negotiation " + params.negotiationId, e);
+        }
+        leaveSessionIfEmptyNonHost();
+        return CompletableFuture.completedFuture(new OkResponse(true));
+
+      case "CHECKOUT_NEW_FOLDER":
+        if (workspace == null) {
+          pendingPreSync.put(params.negotiationId, pending);
+          return CompletableFuture.completedFuture(new OkResponse(false, "Workspace unavailable"));
+        }
+        if (params.newFolderMappings == null || params.newFolderMappings.isEmpty()) {
+          pendingPreSync.put(params.negotiationId, pending);
+          return CompletableFuture.completedFuture(
+              new OkResponse(false, "Missing newFolderMappings"));
+        }
+        Map<String, LspReferencePoint> newRps = new HashMap<>(pending.referencePoints);
+        Map<String, Path> newDirs = new HashMap<>(pending.targetDirs);
+        Map<String, ShareSelectionFilter> newFilters = new HashMap<>(pending.filters);
+        Map<String, LocalSyncStateStore.Binding> newBindings = new HashMap<>(pending.bindings);
+        String peerBare =
+            pending.negotiation.getPeer() != null
+                ? pending.negotiation.getPeer().getBareJID().toString()
+                : "";
+        for (Map.Entry<String, String> entry : params.newFolderMappings.entrySet()) {
+          String rpId = entry.getKey();
+          if (!pending.referencePoints.containsKey(rpId)) {
+            continue;
+          }
+          if (entry.getValue() == null || entry.getValue().isBlank()) {
+            pendingPreSync.put(params.negotiationId, pending);
+            return CompletableFuture.completedFuture(
+                new OkResponse(false, "Empty target path for " + rpId));
+          }
+          Path newTarget = Paths.get(entry.getValue()).toAbsolutePath().normalize();
+          try {
+            Files.createDirectories(newTarget);
+          } catch (IOException e) {
+            pendingPreSync.put(params.negotiationId, pending);
+            return CompletableFuture.completedFuture(
+                new OkResponse(
+                    false, "Could not create directory " + newTarget + ": " + e.getMessage()));
+          }
+          LspReferencePoint newRp = workspace.registerReferencePoint(null, newTarget);
+          ShareSelectionFilter filter = pending.filters.get(rpId);
+          if (filter != null && !filter.isEmpty()) {
+            ShareSelectionRegistry.setFilter(newRp, filter);
+            ShareSelectionFilter.save(newTarget, filter);
+          }
+          newRps.put(rpId, newRp);
+          newDirs.put(rpId, newTarget);
+          newBindings.put(rpId, new LocalSyncStateStore.Binding(peerBare, rpId, newTarget));
+        }
+        return CompletableFuture.completedFuture(
+            analyzeAndDispatchPreSync(
+                pending.negotiationId, pending.negotiation, newRps, newDirs, newFilters, newBindings));
+
+      case "APPLY":
+        ISarosSession session = sessionManager != null ? sessionManager.getSession() : null;
+        boolean hasWriteAccess = session != null && session.hasWriteAccess();
+        Map<String, PreSyncPlan> plans = new HashMap<>();
+        for (Map.Entry<String, PreSyncAnalysis> entry : pending.analyses.entrySet()) {
+          String rpId = entry.getKey();
+          Map<Path, FileSyncResolution> merged =
+              new HashMap<>(entry.getValue().buildDefaultPlan(hasWriteAccess).getResolutions());
+          Map<String, String> overrides =
+              params.resolutions != null ? params.resolutions.get(rpId) : null;
+          if (overrides != null) {
+            for (Map.Entry<String, String> ov : overrides.entrySet()) {
+              if (ov.getKey() == null || ov.getKey().isBlank() || ov.getValue() == null) {
+                continue;
+              }
+              FileSyncResolution res;
+              try {
+                res = FileSyncResolution.valueOf(ov.getValue().trim().toUpperCase(Locale.ROOT));
+              } catch (IllegalArgumentException e) {
+                pendingPreSync.put(params.negotiationId, pending);
+                return CompletableFuture.completedFuture(
+                    new OkResponse(false, "Invalid resolution: " + ov.getValue()));
+              }
+              Path normRel =
+                  PathUtils.normalize(PathUtils.fromPortableString(ov.getKey().trim()));
+              if (res == FileSyncResolution.MERGE) {
+                PreSyncFileEntry match = findAnalysisEntry(entry.getValue(), normRel);
+                if (!PreSyncMergeHelper.canMerge(match, hasWriteAccess)) {
+                  res = FileSyncResolution.PULL;
+                }
+              }
+              merged.put(normRel, res);
+            }
+          }
+          plans.put(rpId, new PreSyncPlan(merged).withWriteAccess(hasWriteAccess));
+        }
+        runResourceNegotiationWithPreSync(
+            pending.negotiation,
+            pending.referencePoints,
+            pending.targetDirs,
+            pending.bindings,
+            plans,
+            hasWriteAccess);
+        return CompletableFuture.completedFuture(new OkResponse(true));
+
+      default:
+        pendingPreSync.put(params.negotiationId, pending);
+        return CompletableFuture.completedFuture(
+            new OkResponse(false, "Unknown pre-sync action: " + params.action));
+    }
+  }
+
+  private OkResponse analyzeAndDispatchPreSync(
+      String negotiationId,
+      AbstractIncomingResourceNegotiation neg,
+      Map<String, LspReferencePoint> referencePoints,
+      Map<String, Path> targetDirs,
+      Map<String, ShareSelectionFilter> filters,
+      Map<String, LocalSyncStateStore.Binding> bindings) {
+    ISarosSession session = sessionManager != null ? sessionManager.getSession() : null;
+    boolean hasWriteAccess = session != null && session.hasWriteAccess();
+    Map<JID, String> displayNames = buildRemoteDisplayNames(session);
+    LocalSyncStateStore store = effectiveSyncStateStore();
+
+    Map<String, PreSyncAnalysis> analyses = new HashMap<>();
+    boolean anyRequiresDecision = false;
+    for (Map.Entry<String, LspReferencePoint> entry : referencePoints.entrySet()) {
+      String rpId = entry.getKey();
+      LspReferencePoint refPoint = entry.getValue();
+      Path targetDir = targetDirs.get(rpId);
+      ResourceNegotiationData data = neg.getResourceNegotiationData(rpId);
+      FileList remoteFileList = data != null ? data.getFileList() : null;
+      String rpName =
+          data != null && data.getReferencePointName() != null
+              ? data.getReferencePointName()
+              : refPoint.getName();
+      LocalSyncStateStore.SyncStateSnapshot base = store.load(bindings.get(rpId));
+      Map<Path, List<String>> activeEditors =
+          PreSyncPlanner.collectActiveRemoteEditors(session, refPoint, displayNames);
+      PreSyncAnalysis analysis =
+          PreSyncPlanner.analyze(
+              rpId,
+              rpName,
+              refPoint,
+              targetDir,
+              remoteFileList,
+              filters.get(rpId),
+              base,
+              SyncBaseline.none(),
+              hasWriteAccess,
+              activeEditors);
+      analyses.put(rpId, analysis);
+      if (analysis.requiresUserDecision()) {
+        anyRequiresDecision = true;
+      }
+    }
+
+    if (!anyRequiresDecision) {
+      Map<String, PreSyncPlan> defaultPlans = new HashMap<>();
+      for (Map.Entry<String, PreSyncAnalysis> entry : analyses.entrySet()) {
+        defaultPlans.put(entry.getKey(), entry.getValue().buildDefaultPlan(hasWriteAccess));
+      }
+      runResourceNegotiationWithPreSync(
+          neg, referencePoints, targetDirs, bindings, defaultPlans, hasWriteAccess);
+      return new OkResponse(true);
+    }
+
+    PendingPreSync pending =
+        new PendingPreSync(
+            negotiationId, neg, referencePoints, targetDirs, filters, bindings, analyses);
+    pendingPreSync.put(negotiationId, pending);
+
+    List<PreSyncProjectInfo> projects = new ArrayList<>();
+    for (Map.Entry<String, PreSyncAnalysis> entry : analyses.entrySet()) {
+      String rpId = entry.getKey();
+      PreSyncAnalysis analysis = entry.getValue();
+      Path targetDir = targetDirs.get(rpId);
+      PreSyncProjectInfo pi = new PreSyncProjectInfo();
+      pi.referencePointId = analysis.getReferencePointId();
+      pi.referencePointName = analysis.getReferencePointName();
+      pi.localPath = targetDir != null ? targetDir.toString() : "";
+      pi.hasBaseline = analysis.hasBaseline();
+      SyncBaseline bl = analysis.getBaseline();
+      pi.timelineState = bl.getState().name();
+      pi.timelineChanged = bl.isTimelineChanged();
+      pi.serverChangesSince = bl.getServerChangesSince();
+      pi.conflictCount =
+          analysis.getCount(FileSyncStatus.CONFLICT) + analysis.getCount(FileSyncStatus.MODIFIED);
+      pi.localCount =
+          analysis.getCount(FileSyncStatus.LOCAL_ONLY_CHANGED)
+              + analysis.getCount(FileSyncStatus.LOCAL_ONLY);
+      pi.remoteCount =
+          analysis.getCount(FileSyncStatus.REMOTE_ONLY_CHANGED)
+              + analysis.getCount(FileSyncStatus.REMOTE_ONLY);
+      for (PreSyncFileEntry fe : analysis.getEntries()) {
+        PreSyncEntryInfo ei = new PreSyncEntryInfo();
+        ei.relativePath = fe.getRelativePath();
+        ei.status = fe.getStatus().name();
+        ei.localSize = fe.getLocalSize();
+        ei.remoteSize = fe.getRemoteSize();
+        ei.openByRemoteUsers = new ArrayList<>(fe.getOpenByRemoteUsers());
+        ei.binary = fe.isBinary();
+        ei.defaultResolution = fe.getDefaultResolution().name();
+        ei.localExists = fe.isLocalExists();
+        ei.remoteExists = fe.isRemoteExists();
+        ei.canMerge = PreSyncMergeHelper.canMerge(fe, hasWriteAccess);
+        if (!fe.isBinary() && fe.isLocalExists() && targetDir != null) {
+          ei.preview = readPreviewText(targetDir.resolve(fe.getRelativePath()));
+        }
+        pi.entries.add(ei);
+      }
+      projects.add(pi);
+    }
+    String peerJid = neg.getPeer() != null ? neg.getPeer().getBareJID().toString() : "";
+    bridgeHolder.bridge.notifyPreSyncPrompt(
+        new PreSyncPromptNotification(negotiationId, peerJid, hasWriteAccess, projects));
+    return new OkResponse(true);
+  }
+
+  private void runResourceNegotiationWithPreSync(
+      AbstractIncomingResourceNegotiation neg,
+      Map<String, LspReferencePoint> referencePoints,
+      Map<String, Path> targetDirs,
+      Map<String, LocalSyncStateStore.Binding> bindings,
+      Map<String, PreSyncPlan> plans,
+      boolean hasWriteAccess) {
+    Map<String, IReferencePoint> mapping = new HashMap<>(referencePoints);
+    LocalSyncStateStore store = effectiveSyncStateStore();
+    neg.setSyncStateStore(store);
+    neg.setSyncStateBindings(bindings);
+    if (plans != null && !plans.isEmpty()) {
+      neg.setPreSyncPlans(plans);
     }
     executor.submit(
         () -> {
           try {
-            neg.run(mapping, new NullProgressMonitor());
+            ResourceNegotiation.Status status = neg.run(mapping, new NullProgressMonitor());
+            if (status == ResourceNegotiation.Status.OK && hasWriteAccess) {
+              if (plans != null) {
+                applyPostSyncPushes(store, bindings, plans, referencePoints, targetDirs);
+              }
+              List<PreSyncMergeItem> mergeItems = neg.getPendingMergeItems();
+              if (mergeItems != null && !mergeItems.isEmpty()) {
+                dispatchPreSyncMergePrompt(neg, mergeItems, bindings, referencePoints, targetDirs);
+              }
+            }
+            pushSessionChanged();
             pushResourceStatesChanged();
           } catch (RuntimeException e) {
             log.error("Incoming resource negotiation failed", e);
           }
         });
+  }
+
+  private static PreSyncFileEntry findAnalysisEntry(PreSyncAnalysis analysis, Path normRel) {
+    if (analysis == null || normRel == null) {
+      return null;
+    }
+    String portable = PathUtils.toPortableString(normRel);
+    for (PreSyncFileEntry entry : analysis.getEntries()) {
+      if (portable.equals(entry.getRelativePath())) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  private void dispatchPreSyncMergePrompt(
+      AbstractIncomingResourceNegotiation neg,
+      List<PreSyncMergeItem> mergeItems,
+      Map<String, LocalSyncStateStore.Binding> bindings,
+      Map<String, LspReferencePoint> referencePoints,
+      Map<String, Path> targetDirs) {
+    String mergeSessionId = UUID.randomUUID().toString();
+    PendingPreSyncMerge pendingMerge =
+        new PendingPreSyncMerge(mergeSessionId, mergeItems, bindings, referencePoints, targetDirs);
+    pendingPreSyncMerges.put(mergeSessionId, pendingMerge);
+
+    List<PreSyncMergeItemInfo> itemInfos = new ArrayList<>();
+    for (PreSyncMergeItem item : mergeItems) {
+      PreSyncMergeItemInfo info = new PreSyncMergeItemInfo();
+      info.referencePointId = item.getReferencePointId();
+      IReferencePoint rp =
+          item.getReferencePoint() != null
+              ? item.getReferencePoint()
+              : referencePoints.get(item.getReferencePointId());
+      info.referencePointName = rp != null ? rp.getName() : item.getReferencePointId();
+      info.relativePath = item.getPortablePath();
+      Path rootDir =
+          item.getLocalRootPath() != null
+              ? item.getLocalRootPath()
+              : targetDirs.get(item.getReferencePointId());
+      Path absPath = rootDir != null ? rootDir.resolve(item.getRelativePath()).normalize() : null;
+      info.localPath = absPath != null ? absPath.toString() : item.getPortablePath();
+      String localText = item.getLocalText(StandardCharsets.UTF_8);
+      String remoteText = item.getRemoteText(StandardCharsets.UTF_8);
+      info.localText = localText;
+      info.remoteText = remoteText;
+      List<PreSyncMergeHelper.MergeHunk> hunks =
+          PreSyncMergeHelper.computeHunks(localText, remoteText);
+      List<PreSyncMergeHelper.HunkChoice> defaultChoices = new ArrayList<>();
+      for (PreSyncMergeHelper.MergeHunk hunk : hunks) {
+        PreSyncMergeHunkInfo hi = new PreSyncMergeHunkInfo();
+        hi.type = hunk.getType().name();
+        hi.localLines = new ArrayList<>(hunk.getLocalLines());
+        hi.remoteLines = new ArrayList<>(hunk.getRemoteLines());
+        if (hunk.isDiff()) {
+          hi.defaultChoice = PreSyncMergeHelper.HunkChoice.REMOTE.name();
+          defaultChoices.add(PreSyncMergeHelper.HunkChoice.REMOTE);
+        }
+        info.hunks.add(hi);
+      }
+      info.mergedText = PreSyncMergeHelper.buildMergedText(hunks, defaultChoices);
+      itemInfos.add(info);
+    }
+
+    String peerJid = neg.getPeer() != null ? neg.getPeer().getBareJID().toString() : "";
+    bridgeHolder.bridge.notifyPreSyncMergePrompt(
+        new PreSyncMergePromptNotification(mergeSessionId, peerJid, itemInfos));
+  }
+
+  public CompletableFuture<OkResponse> preSyncMergeApply(PreSyncMergeApplyParams params) {
+    if (params == null
+        || params.mergeSessionId == null
+        || params.mergeSessionId.isBlank()
+        || params.referencePointId == null
+        || params.referencePointId.isBlank()
+        || params.relativePath == null
+        || params.relativePath.isBlank()) {
+      return CompletableFuture.completedFuture(new OkResponse(false, "Missing merge parameters"));
+    }
+    PendingPreSyncMerge pending = pendingPreSyncMerges.get(params.mergeSessionId);
+    if (pending == null) {
+      return CompletableFuture.completedFuture(new OkResponse(false, "Merge session not found"));
+    }
+    Path rel = PathUtils.normalize(PathUtils.fromPortableString(params.relativePath.trim()));
+    String key = mergeItemKey(params.referencePointId, PathUtils.toPortableString(rel));
+    PreSyncMergeItem item = pending.itemsByKey.remove(key);
+    if (item == null) {
+      return CompletableFuture.completedFuture(new OkResponse(false, "Merge item not found"));
+    }
+    if (pending.itemsByKey.isEmpty()) {
+      pendingPreSyncMerges.remove(params.mergeSessionId, pending);
+    }
+
+    IReferencePoint refPoint =
+        item.getReferencePoint() != null
+            ? item.getReferencePoint()
+            : pending.referencePoints.get(item.getReferencePointId());
+    LspReferencePoint lspRefPoint =
+        refPoint instanceof LspReferencePoint
+            ? (LspReferencePoint) refPoint
+            : pending.referencePoints.get(item.getReferencePointId());
+    Path rootDir =
+        item.getLocalRootPath() != null
+            ? item.getLocalRootPath()
+            : pending.targetDirs.get(item.getReferencePointId());
+    Path absPath = rootDir != null ? rootDir.resolve(rel).normalize() : null;
+    LocalSyncStateStore.Binding binding = pending.bindings.get(item.getReferencePointId());
+    LocalSyncStateStore store = effectiveSyncStateStore();
+    LspEditorManager em = getActiveEditorManager();
+    String action =
+        params.action == null ? "CANCEL" : params.action.trim().toUpperCase(Locale.ROOT);
+
+    if ("APPLY".equals(action)) {
+      ISarosSession session = sessionManager != null ? sessionManager.getSession() : null;
+      if (session == null || !session.hasWriteAccess()) {
+        saveMergeBackupSafely(em, refPoint, rootDir, rel, item.getLocalBytes());
+        if (binding != null && absPath != null && Files.isRegularFile(absPath)) {
+          store.updateFile(binding, rel, absPath);
+        }
+        pushResourceStatesChanged();
+        return CompletableFuture.completedFuture(
+            new OkResponse(false, "Write access is required to apply merge."));
+      }
+      if (absPath == null) {
+        return CompletableFuture.completedFuture(new OkResponse(false, "Missing target path"));
+      }
+      String mergedText =
+          params.mergedContent != null
+              ? params.mergedContent
+              : item.getRemoteText(StandardCharsets.UTF_8);
+      byte[] mergedBytes = mergedText.getBytes(StandardCharsets.UTF_8);
+      try {
+        Path parent = absPath.getParent();
+        if (parent != null) {
+          Files.createDirectories(parent);
+        }
+        if (em != null) {
+          em.markRemoteFsEcho(absPath, LspEditorManager.FsEchoKind.CREATE);
+          em.markRemoteFsEcho(absPath, LspEditorManager.FsEchoKind.WRITE);
+        }
+        Files.write(absPath, mergedBytes);
+        if (lspRefPoint != null) {
+          IFile lspFile = lspRefPoint.getFile(rel);
+          if (em != null && em.isBufferOpen(lspFile)) {
+            em.replaceOpenBufferContent(lspFile, mergedText, session.getLocalUser());
+          }
+          ConcurrentDocumentClient cdc = session.getConcurrentDocumentClient();
+          if (cdc != null) {
+            cdc.reset(lspFile);
+          }
+          User local = session.getLocalUser();
+          if (em != null && local != null) {
+            syncIncludedResource(em, local, lspRefPoint, absPath, rel);
+          }
+        }
+        if (binding != null) {
+          store.updateFile(binding, rel, absPath);
+        }
+        pushResourceStatesChanged();
+        return CompletableFuture.completedFuture(new OkResponse(true));
+      } catch (IOException e) {
+        log.warn("Could not apply pre-sync merge for " + absPath, e);
+        return CompletableFuture.completedFuture(
+            new OkResponse(false, "Failed to apply merge: " + e.getMessage()));
+      }
+    }
+
+    saveMergeBackupSafely(em, refPoint, rootDir, rel, item.getLocalBytes());
+    if (binding != null && absPath != null && Files.isRegularFile(absPath)) {
+      store.updateFile(binding, rel, absPath);
+    }
+    pushResourceStatesChanged();
     return CompletableFuture.completedFuture(new OkResponse(true));
+  }
+
+  private void saveMergeBackupSafely(
+      LspEditorManager em,
+      IReferencePoint refPoint,
+      Path rootDir,
+      Path rel,
+      byte[] localBytes) {
+    if (refPoint == null || rootDir == null) {
+      return;
+    }
+    try {
+      Path backupRel = LocalBackupUtil.nextAvailableBackupRelativePath(rootDir, rel);
+      if (em != null) {
+        em.markRemoteFsEcho(rootDir.resolve(backupRel), LspEditorManager.FsEchoKind.CREATE);
+      }
+      Path backupPath = LocalBackupUtil.createLocalBackup(refPoint, rootDir, rel, localBytes);
+      bridgeHolder.bridge.showMessage(
+          MessageType.Info, "Saved backup to '" + backupPath.getFileName() + "'.");
+    } catch (IOException e) {
+      log.warn("Could not save merge backup for " + rel, e);
+    }
+  }
+
+  private void applyPostSyncPushes(
+      LocalSyncStateStore store,
+      Map<String, LocalSyncStateStore.Binding> bindings,
+      Map<String, PreSyncPlan> plans,
+      Map<String, LspReferencePoint> referencePoints,
+      Map<String, Path> targetDirs) {
+    ISarosSession session = sessionManager != null ? sessionManager.getSession() : null;
+    if (session == null || !session.hasWriteAccess()) {
+      return;
+    }
+    LspEditorManager em = getActiveEditorManager();
+    User local = session.getLocalUser();
+    for (Map.Entry<String, PreSyncPlan> entry : plans.entrySet()) {
+      String rpId = entry.getKey();
+      PreSyncPlan plan = entry.getValue().withWriteAccess(true);
+      LspReferencePoint refPoint = referencePoints.get(rpId);
+      Path targetDir = targetDirs.get(rpId);
+      LocalSyncStateStore.Binding binding = bindings.get(rpId);
+      if (refPoint == null || targetDir == null || plan.getPushPaths().isEmpty()) {
+        continue;
+      }
+      for (Path rel : plan.getPushPaths()) {
+        Path abs = targetDir.resolve(rel).normalize();
+        if (Files.isRegularFile(abs)) {
+          if (em != null && local != null) {
+            try {
+              syncIncludedResource(em, local, refPoint, abs, rel);
+            } catch (IOException e) {
+              log.warn("Could not push pre-sync file " + abs, e);
+            }
+          }
+          if (binding != null) {
+            store.updateFile(binding, rel, abs);
+          }
+        } else if (!Files.exists(abs)) {
+          if (em != null && local != null) {
+            LspFile lspFile = new LspFile(refPoint, rel);
+            em.closeLocalDocument(lspFile);
+            em.emitActivity(
+                new FileActivity(
+                    local,
+                    FileActivity.Type.REMOVED,
+                    FileActivity.Purpose.ACTIVITY,
+                    lspFile,
+                    null,
+                    null,
+                    null));
+          }
+          if (binding != null) {
+            store.removeFile(binding, rel);
+          }
+        }
+      }
+    }
+  }
+
+  private Map<JID, String> buildRemoteDisplayNames(ISarosSession session) {
+    if (session == null) {
+      return Collections.emptyMap();
+    }
+    Map<JID, String> map = new HashMap<>();
+    for (User user : session.getRemoteUsers()) {
+      String name =
+          preferences != null
+              ? preferences.getDisplayName(user.getJID(), contactsService)
+              : user.getJID().getBareJID().toString();
+      map.put(user.getJID(), name);
+    }
+    return map;
+  }
+
+  private static String readPreviewText(Path path) {
+    if (path == null || !Files.isRegularFile(path)) {
+      return null;
+    }
+    try (java.io.InputStream in = Files.newInputStream(path)) {
+      byte[] buf = in.readNBytes(MAX_PRE_SYNC_PREVIEW_BYTES);
+      return new String(buf, StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  private static ShareSelectionFilter buildDefaultIncomingFilter(ResourceNegotiationData data) {
+    Set<Path> topLevelIncluded = new HashSet<>();
+    if (data != null && data.getFileList() != null) {
+      for (String raw : data.getFileList().getPaths()) {
+        if (raw == null || raw.isBlank()) {
+          continue;
+        }
+        String portable = raw.trim().replace('\\', '/');
+        if (portable.endsWith(FileList.DIR_SEPARATOR)) {
+          portable = portable.substring(0, portable.length() - 1);
+        }
+        if (portable.isEmpty()) {
+          continue;
+        }
+        int slash = portable.indexOf('/');
+        String top = slash >= 0 ? portable.substring(0, slash) : portable;
+        if (top.isEmpty() || ".git".equals(top)) {
+          continue;
+        }
+        Path topPath = PathUtils.normalize(PathUtils.fromPortableString(top));
+        if (!topPath.toString().isEmpty() && !ShareSelectionFilter.isConfigFile(topPath)) {
+          topLevelIncluded.add(topPath);
+        }
+      }
+    }
+    return new ShareSelectionFilter(topLevelIncluded, Collections.emptySet(), true);
   }
 
   /**
@@ -1705,7 +2427,7 @@ public class SarosRpcService {
       AbstractIncomingResourceNegotiation neg = incomingResources.remove(params.negotiationId);
       if (neg != null) {
         try {
-          neg.localCancel("Declined by user", NegotiationTools.CancelOption.NOTIFY_PEER);
+          neg.localCancel(null, NegotiationTools.CancelOption.NOTIFY_PEER);
         } catch (RuntimeException e) {
           log.warn("Failed to cancel incoming resource negotiation " + params.negotiationId, e);
         }
@@ -1736,11 +2458,24 @@ public class SarosRpcService {
           if (!Files.exists(targetPath)) {
             return new OkResponse(false, "Resource does not exist: " + targetPath);
           }
+          if (!session.hasWriteAccess()) {
+            return new OkResponse(
+                false, "Write access is required to add resources to the session.");
+          }
           Path rel = PathUtils.normalize(refPoint.getLocation().relativize(targetPath));
           if (rel.toString().isEmpty() || ShareSelectionFilter.isConfigFile(rel)) {
             return new OkResponse(false, "Cannot include root or .sarosignore");
           }
-          ShareSelectionRegistry.includeResource(refPoint, refPoint.getLocation(), rel);
+          IResource wrapped =
+              Files.isDirectory(targetPath) ? refPoint.getFolder(rel) : refPoint.getFile(rel);
+          ShareSelectionManager ssm = session.getComponent(ShareSelectionManager.class);
+          if (ssm != null) {
+            if (!ssm.includeResource(refPoint, refPoint.getLocation(), wrapped)) {
+              return new OkResponse(false, "Could not include resource");
+            }
+          } else {
+            ShareSelectionRegistry.includeResource(refPoint, refPoint.getLocation(), rel);
+          }
 
           LspEditorManager em = getActiveEditorManager();
           User local = session.getLocalUser();
@@ -1777,12 +2512,28 @@ public class SarosRpcService {
       return CompletableFuture.completedFuture(
           new OkResponse(false, "Resource is not inside any shared folder"));
     }
+    if (!session.hasWriteAccess()) {
+      return CompletableFuture.completedFuture(
+          new OkResponse(false, "Write access is required to remove resources from the session."));
+    }
     Path rel = PathUtils.normalize(refPoint.getLocation().relativize(targetPath));
     if (rel.toString().isEmpty() || ShareSelectionFilter.isConfigFile(rel)) {
       return CompletableFuture.completedFuture(
           new OkResponse(false, "Cannot exclude root or .sarosignore"));
     }
-    ShareSelectionRegistry.excludeResource(refPoint, refPoint.getLocation(), rel);
+    IResource wrapped =
+        (Files.isDirectory(targetPath) || lastKnownDirs.contains(targetPath))
+            ? refPoint.getFolder(rel)
+            : refPoint.getFile(rel);
+    ShareSelectionManager ssm = session.getComponent(ShareSelectionManager.class);
+    if (ssm != null) {
+      if (!ssm.excludeResource(refPoint, refPoint.getLocation(), wrapped)) {
+        return CompletableFuture.completedFuture(
+            new OkResponse(false, "Could not exclude resource"));
+      }
+    } else {
+      ShareSelectionRegistry.excludeResource(refPoint, refPoint.getLocation(), rel);
+    }
     pushSessionChanged();
     pushResourceStatesChanged();
     return CompletableFuture.completedFuture(new OkResponse(true));
@@ -1919,18 +2670,20 @@ public class SarosRpcService {
             return new OkResponse(false, "Editor manager unavailable");
           }
           boolean anyChanged = false;
+          boolean anyInSharedRoot = false;
           for (String uriStr : params.uris) {
             Path path = parseUriPath(uriStr);
             if (path == null || !Files.exists(path) || Files.isSymbolicLink(path)) {
               continue;
             }
-            if (em.isRemoteFsEcho(path)) {
+            if (em.isRemoteFsEcho(path, LspEditorManager.FsEchoKind.CREATE)) {
               continue;
             }
             LspReferencePoint refPoint = findSharedReferencePoint(session, path);
             if (refPoint == null) {
               continue;
             }
+            anyInSharedRoot = true;
             Path rel = PathUtils.normalize(refPoint.getLocation().relativize(path));
             if (rel.toString().isEmpty() || ShareSelectionFilter.isConfigFile(rel)) {
               continue;
@@ -1948,7 +2701,7 @@ public class SarosRpcService {
               log.warn("Could not sync created resource " + path, e);
             }
           }
-          if (anyChanged) {
+          if (anyChanged || anyInSharedRoot) {
             pushResourceStatesChanged();
           }
           return new OkResponse(true);
@@ -1972,15 +2725,17 @@ public class SarosRpcService {
             return new OkResponse(false, "Editor manager unavailable");
           }
           boolean anyChanged = false;
+          boolean anyInSharedRoot = false;
           for (String uriStr : params.uris) {
             Path path = parseUriPath(uriStr);
-            if (path == null || em.isRemoteFsEcho(path)) {
+            if (path == null || em.isRemoteFsEcho(path, LspEditorManager.FsEchoKind.DELETE)) {
               continue;
             }
             LspReferencePoint refPoint = findSharedReferencePoint(session, path);
             if (refPoint == null) {
               continue;
             }
+            anyInSharedRoot = true;
             Path rel = PathUtils.normalize(refPoint.getLocation().relativize(path));
             if (rel.toString().isEmpty() || ShareSelectionFilter.isConfigFile(rel)) {
               continue;
@@ -2003,7 +2758,7 @@ public class SarosRpcService {
               }
             }
           }
-          if (anyChanged) {
+          if (anyChanged || anyInSharedRoot) {
             pushResourceStatesChanged();
           }
           return new OkResponse(true);
@@ -2067,6 +2822,7 @@ public class SarosRpcService {
             return new OkResponse(false, "Editor manager unavailable");
           }
           boolean anyChanged = false;
+          boolean anyInSharedRoot = false;
           for (FileRenameEntry entry : params.entries) {
             if (entry == null) {
               continue;
@@ -2076,7 +2832,8 @@ public class SarosRpcService {
             if (oldPath == null || newPath == null) {
               continue;
             }
-            if (em.isRemoteFsEcho(oldPath) || em.isRemoteFsEcho(newPath)) {
+            if (em.isRemoteFsEcho(oldPath, LspEditorManager.FsEchoKind.DELETE)
+                || em.isRemoteFsEcho(newPath, LspEditorManager.FsEchoKind.CREATE)) {
               continue;
             }
             LspReferencePoint oldRp = findSharedReferencePoint(session, oldPath);
@@ -2084,6 +2841,7 @@ public class SarosRpcService {
             if (oldRp == null && newRp == null) {
               continue;
             }
+            anyInSharedRoot = true;
             boolean isDir = Files.isDirectory(newPath) || lastKnownDirs.contains(oldPath);
             Path oldRel =
                 oldRp != null ? PathUtils.normalize(oldRp.getLocation().relativize(oldPath)) : null;
@@ -2156,7 +2914,7 @@ public class SarosRpcService {
               log.warn("Could not sync rename " + oldPath + " -> " + newPath, e);
             }
           }
-          if (anyChanged) {
+          if (anyChanged || anyInSharedRoot) {
             pushResourceStatesChanged();
           }
           return new OkResponse(true);
@@ -2969,6 +3727,7 @@ public class SarosRpcService {
     SessionInfo info = new SessionInfo();
     info.id = session.getID();
     info.isHost = session.isHost();
+    info.hasWriteAccess = session.hasWriteAccess();
     info.hostJid =
         session.getHost() != null ? session.getHost().getJID().getBareJID().toString() : "";
     info.localJid =

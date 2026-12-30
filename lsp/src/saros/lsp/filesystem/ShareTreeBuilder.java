@@ -83,20 +83,69 @@ public final class ShareTreeBuilder {
 
   public static ShareSelectionFilter saveExcludedPaths(
       LspReferencePoint refPoint, Path rootDir, List<String> excludedPaths) {
-    Set<Path> excluded = new HashSet<>();
-    if (excludedPaths != null) {
-      for (String rel : excludedPaths) {
-        if (rel != null && !rel.isBlank()) {
-          excluded.add(PathUtils.fromPortableString(rel.trim()));
-        }
+    Set<Path> excluded = parseRelativePaths(excludedPaths);
+    List<String> included = new ArrayList<>();
+    if (rootDir != null && Files.isDirectory(rootDir)) {
+      try (Stream<Path> stream = Files.list(rootDir)) {
+        stream.forEach(
+            entry -> {
+              if (Files.isSymbolicLink(entry)) {
+                return;
+              }
+              Path fileName = entry.getFileName();
+              if (fileName == null) {
+                return;
+              }
+              String name = fileName.toString();
+              if (".git".equals(name)) {
+                return;
+              }
+              Path rel = PathUtils.normalize(fileName);
+              if (ShareSelectionFilter.isConfigFile(rel) || excluded.contains(rel)) {
+                return;
+              }
+              boolean isDir = Files.isDirectory(entry);
+              if (!GitIgnoreMatcher.isIgnored(rootDir, rel, isDir)) {
+                included.add(PathUtils.toPortableString(rel));
+              }
+            });
+      } catch (IOException ignored) {
+        // Proceed with empty include list while still persisting excludeUnlistedRootFiles=true
       }
     }
-    ShareSelectionFilter filter = new ShareSelectionFilter(Set.of(), excluded, false);
+    return saveSelection(refPoint, rootDir, included, excludedPaths, true);
+  }
+
+  public static ShareSelectionFilter saveSelection(
+      LspReferencePoint refPoint,
+      Path rootDir,
+      List<String> includedPaths,
+      List<String> excludedPaths,
+      boolean excludeUnlistedRootFiles) {
+    Set<Path> included = parseRelativePaths(includedPaths);
+    Set<Path> excluded = parseRelativePaths(excludedPaths);
+    ShareSelectionFilter filter =
+        new ShareSelectionFilter(included, excluded, excludeUnlistedRootFiles);
     ShareSelectionFilter.save(rootDir, filter);
     if (refPoint != null) {
       ShareSelectionRegistry.setFilter(refPoint, filter);
     }
     return filter;
+  }
+
+  private static Set<Path> parseRelativePaths(List<String> paths) {
+    Set<Path> result = new HashSet<>();
+    if (paths != null) {
+      for (String raw : paths) {
+        if (raw != null && !raw.isBlank()) {
+          Path parsed = PathUtils.normalize(PathUtils.fromPortableString(raw.trim().replace('\\', '/')));
+          if (!parsed.toString().isEmpty()) {
+            result.add(parsed);
+          }
+        }
+      }
+    }
+    return result;
   }
 
   private static String normalizedName(Path dir) {

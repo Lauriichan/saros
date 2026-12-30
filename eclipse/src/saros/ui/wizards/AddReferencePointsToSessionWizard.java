@@ -2,9 +2,17 @@ package saros.ui.wizards;
 
 import static saros.ui.widgets.wizard.ReferencePointOptionComposite.LocalRepresentationOption.EXISTING_DIRECTORY;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
+import java.nio.charset.Charset;
+import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.StandardCharsets;
+import java.nio.charset.UnsupportedCharsetException;
+import java.nio.file.Files;
 import java.text.MessageFormat;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -48,10 +56,12 @@ import org.eclipse.ui.IEditorPart;
 import org.eclipse.ui.IFileEditorInput;
 import saros.Saros;
 import saros.SarosPluginContext;
+import saros.editor.annotations.SarosAnnotation;
 import saros.editor.internal.EditorAPI;
 import saros.exception.IllegalInputException;
 import saros.filesystem.EclipseReferencePoint;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.LocalBackupUtil;
 import saros.filesystem.ShareSelectionFilter;
 import saros.filesystem.ShareSelectionRegistry;
 import saros.filesystem.checksum.IChecksumCache;
@@ -67,14 +77,25 @@ import saros.negotiation.NegotiationTools.CancelOption;
 import saros.negotiation.ResourceNegotiation;
 import saros.negotiation.ResourceNegotiationData;
 import saros.negotiation.additional_resource_data.ProjectType;
+import saros.negotiation.presync.LocalSyncStateStore;
+import saros.negotiation.presync.PreSyncAnalysis;
+import saros.negotiation.presync.PreSyncMergeItem;
+import saros.negotiation.presync.PreSyncPlan;
+import saros.negotiation.presync.PreSyncPlanner;
+import saros.negotiation.presync.SyncBaseline;
 import saros.net.IConnectionManager;
 import saros.net.xmpp.JID;
 import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.annotations.Inject;
+import saros.resource_change_handlers.SharedResourcesManager;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
+import saros.session.User;
 import saros.ui.ImageManager;
 import saros.ui.Messages;
+import saros.ui.dialogs.PreSyncMergeDialog;
+import saros.ui.dialogs.PreSyncResolutionDialog;
+import saros.ui.dialogs.PreSyncResolutionModel;
 import saros.ui.util.DialogUtils;
 import saros.ui.util.SWTUtils;
 import saros.ui.views.SarosView;
@@ -82,6 +103,8 @@ import saros.ui.widgets.wizard.ReferencePointOptionResult;
 import saros.ui.wizards.dialogs.WizardDialogAccessable;
 import saros.ui.wizards.pages.IncomingResourcesSelectionPage;
 import saros.ui.wizards.pages.LocalRepresentationSelectionPage;
+import saros.util.FileUtils;
+import saros.util.PathUtils;
 import saros.util.ThreadUtils;
 
 public class AddReferencePointsToSessionWizard extends Wizard {
@@ -229,6 +252,46 @@ public class AddReferencePointsToSessionWizard extends Wizard {
       return false;
     }
 
+    ISarosSession session = sessionManager.getSession();
+    Map<String, ShareSelectionFilter> incomingFilters =
+        incomingResourcesSelectionPage != null
+            ? incomingResourcesSelectionPage.getFilters()
+            : Collections.emptyMap();
+    boolean preSyncDialogShown = false;
+    Map<String, PreSyncPlan> preSyncPlans = Collections.emptyMap();
+    Map<String, LocalSyncStateStore.Binding> initialBindings =
+        buildSyncStateBindings(referencePointContainers);
+    List<PreSyncAnalysis> preSyncAnalyses =
+        runPreSyncAnalysis(session, referencePointContainers, incomingFilters, initialBindings);
+    boolean anyNeedsDecision = false;
+    for (PreSyncAnalysis analysis : preSyncAnalyses) {
+      if (analysis.requiresUserDecision()) {
+        anyNeedsDecision = true;
+        break;
+      }
+    }
+    if (anyNeedsDecision) {
+      preSyncDialogShown = true;
+      Map<String, java.nio.file.Path> localRoots = new HashMap<>();
+      for (Entry<String, LocalSyncStateStore.Binding> entry : initialBindings.entrySet()) {
+        localRoots.put(entry.getKey(), entry.getValue().getLocalRootPath());
+      }
+      boolean hasWriteAccess = session != null && session.hasWriteAccess();
+      PreSyncResolutionModel model = new PreSyncResolutionModel(preSyncAnalyses, hasWriteAccess);
+      PreSyncResolutionDialog dialog = new PreSyncResolutionDialog(getShell(), model, localRoots);
+      int code = dialog.open();
+      if (code == PreSyncResolutionDialog.CHECKOUT_NEW_FOLDER_ID) {
+        if (getContainer() != null && localRepresentationSelectionPage != null) {
+          getContainer().showPage(localRepresentationSelectionPage);
+        }
+        return false;
+      }
+      if (code != IDialogConstants.OK_ID) {
+        return false;
+      }
+      preSyncPlans = model.buildPlans();
+    }
+
     Map<String, FileListDiff> modifiedResources;
 
     try {
@@ -248,7 +311,7 @@ public class AddReferencePointsToSessionWizard extends Wizard {
       return false;
     }
 
-    if (!confirmOverwritingResources(modifiedResources)) {
+    if (!preSyncDialogShown && !confirmOverwritingResources(modifiedResources)) {
       return false;
     }
 
@@ -269,7 +332,10 @@ public class AddReferencePointsToSessionWizard extends Wizard {
       }
     }
 
-    triggerResourceNegotiation(referencePointContainers, openEditors, newProjectTypes);
+    Map<String, LocalSyncStateStore.Binding> syncBindings =
+        buildSyncStateBindings(referencePointContainers);
+    triggerResourceNegotiation(
+        referencePointContainers, openEditors, newProjectTypes, preSyncPlans, syncBindings);
 
     return true;
   }
@@ -311,10 +377,101 @@ public class AddReferencePointsToSessionWizard extends Wizard {
     return true;
   }
 
+  private Map<String, LocalSyncStateStore.Binding> buildSyncStateBindings(
+      Map<String, IContainer> referencePointContainers) {
+    Map<String, LocalSyncStateStore.Binding> bindings = new HashMap<>();
+    String peerBareJid = peer != null ? peer.getBase() : "";
+    for (Entry<String, IContainer> entry : referencePointContainers.entrySet()) {
+      IContainer container = entry.getValue();
+      IPath location = container != null ? container.getLocation() : null;
+      if (location != null) {
+        bindings.put(
+            entry.getKey(),
+            new LocalSyncStateStore.Binding(
+                peerBareJid, entry.getKey(), location.toFile().toPath()));
+      }
+    }
+    return bindings;
+  }
+
+  private List<PreSyncAnalysis> runPreSyncAnalysis(
+      ISarosSession session,
+      Map<String, IContainer> referencePointContainers,
+      Map<String, ShareSelectionFilter> incomingFilters,
+      Map<String, LocalSyncStateStore.Binding> bindings) {
+    List<PreSyncAnalysis> results = new ArrayList<>();
+    LocalSyncStateStore store = LocalSyncStateStore.getDefaultInstance();
+    boolean hasWriteAccess = session != null && session.hasWriteAccess();
+    Map<JID, String> displayNames = new HashMap<>();
+    if (session != null) {
+      for (User user : session.getRemoteUsers()) {
+        if (user != null && user.getJID() != null) {
+          displayNames.put(user.getJID().getBareJID(), SarosAnnotation.resolveUserDisplayName(user));
+        }
+      }
+    }
+
+    Runnable compute =
+        () -> {
+          for (Entry<String, IContainer> entry : referencePointContainers.entrySet()) {
+            String refPointId = entry.getKey();
+            IContainer container = entry.getValue();
+            if (container == null || !container.exists()) {
+              continue;
+            }
+            IPath location = container.getLocation();
+            if (location == null) {
+              continue;
+            }
+            ResourceNegotiationData data = negotiation.getResourceNegotiationData(refPointId);
+            if (data == null) {
+              continue;
+            }
+            EclipseReferencePoint refPoint = new EclipseReferencePoint(container);
+            LocalSyncStateStore.Binding binding = bindings.get(refPointId);
+            LocalSyncStateStore.SyncStateSnapshot base =
+                binding != null ? store.load(binding) : LocalSyncStateStore.SyncStateSnapshot.empty();
+            Map<java.nio.file.Path, List<String>> activeRemoteEditors =
+                PreSyncPlanner.collectActiveRemoteEditors(session, refPoint, displayNames);
+            results.add(
+                PreSyncPlanner.analyze(
+                    refPointId,
+                    data.getReferencePointName(),
+                    refPoint,
+                    location.toFile().toPath(),
+                    data.getFileList(),
+                    incomingFilters.get(refPointId),
+                    base,
+                    SyncBaseline.none(),
+                    hasWriteAccess,
+                    activeRemoteEditors));
+          }
+        };
+
+    try {
+      getContainer()
+          .run(
+              true,
+              false,
+              monitor -> {
+                monitor.beginTask("Analyzing local files for Pre-Sync...", IProgressMonitor.UNKNOWN);
+                compute.run();
+                monitor.done();
+              });
+    } catch (InvocationTargetException | InterruptedException e) {
+      log.warn("Pre-Sync analysis interrupted or failed, falling back to inline run", e);
+      results.clear();
+      compute.run();
+    }
+    return results;
+  }
+
   private void triggerResourceNegotiation(
       Map<String, IContainer> referencePointContainers,
       Collection<IEditorPart> editorsToClose,
-      Map<String, ProjectType> newProjectTypes) {
+      Map<String, ProjectType> newProjectTypes,
+      Map<String, PreSyncPlan> preSyncPlans,
+      Map<String, LocalSyncStateStore.Binding> syncBindings) {
 
     Job job =
         new Job("Synchronizing") {
@@ -370,6 +527,13 @@ public class AddReferencePointsToSessionWizard extends Wizard {
                 }
               }
 
+              if (preSyncPlans != null && !preSyncPlans.isEmpty()) {
+                negotiation.setPreSyncPlans(preSyncPlans);
+              }
+              if (syncBindings != null && !syncBindings.isEmpty()) {
+                negotiation.setSyncStateBindings(syncBindings);
+              }
+
               ResourceNegotiation.Status status =
                   negotiation.run(convertedMapping, ProgressMonitorAdapterFactory.convert(monitor));
 
@@ -385,6 +549,10 @@ public class AddReferencePointsToSessionWizard extends Wizard {
               if (status != ResourceNegotiation.Status.OK) {
                 return Status.CANCEL_STATUS;
               }
+
+              applyPostSyncPushes(
+                  referencePointContainers, convertedMapping, preSyncPlans, syncBindings, monitor);
+              applyPendingMerges(referencePointContainers, convertedMapping, syncBindings, monitor);
 
               for (Entry<String, IContainer> entry : referencePointContainers.entrySet()) {
                 String refPointId = entry.getKey();
@@ -429,6 +597,181 @@ public class AddReferencePointsToSessionWizard extends Wizard {
         };
     job.setUser(true);
     job.schedule();
+  }
+
+  private void applyPostSyncPushes(
+      Map<String, IContainer> referencePointContainers,
+      Map<String, IReferencePoint> convertedMapping,
+      Map<String, PreSyncPlan> preSyncPlans,
+      Map<String, LocalSyncStateStore.Binding> syncBindings,
+      IProgressMonitor monitor) {
+    ISarosSession session = sessionManager.getSession();
+    if (session == null
+        || !session.hasWriteAccess()
+        || preSyncPlans == null
+        || preSyncPlans.isEmpty()) {
+      return;
+    }
+    SharedResourcesManager srm = session.getComponent(SharedResourcesManager.class);
+    LocalSyncStateStore store = LocalSyncStateStore.getDefaultInstance();
+    for (Entry<String, PreSyncPlan> entry : preSyncPlans.entrySet()) {
+      String refPointId = entry.getKey();
+      PreSyncPlan plan = entry.getValue();
+      if (plan == null || plan.getPushPaths().isEmpty()) {
+        continue;
+      }
+      IReferencePoint refPoint = convertedMapping.get(refPointId);
+      IContainer container = referencePointContainers.get(refPointId);
+      LocalSyncStateStore.Binding binding = syncBindings != null ? syncBindings.get(refPointId) : null;
+      IPath rootLoc = container != null ? container.getLocation() : null;
+      if (refPoint == null || container == null || rootLoc == null) {
+        continue;
+      }
+      java.nio.file.Path rootPath = rootLoc.toFile().toPath();
+      try {
+        container.refreshLocal(IResource.DEPTH_INFINITE, monitor);
+      } catch (CoreException e) {
+        log.warn("Could not refresh container before Pre-Sync PUSH: " + container, e);
+      }
+      for (java.nio.file.Path relPath : plan.getPushPaths()) {
+        java.nio.file.Path absPath = rootPath.resolve(relPath);
+        if (Files.exists(absPath)) {
+          IResource eclipseRes =
+              container.findMember(
+                  org.eclipse.core.runtime.Path.fromPortableString(
+                      PathUtils.toPortableString(relPath)));
+          if (eclipseRes != null && srm != null) {
+            srm.syncIncludedResource(refPoint, eclipseRes);
+          }
+          if (binding != null) {
+            store.updateFile(binding, relPath, absPath);
+          }
+        } else {
+          if (srm != null) {
+            srm.syncDeletedResource(refPoint, relPath);
+          }
+          if (binding != null) {
+            store.removeFile(binding, relPath);
+          }
+        }
+      }
+    }
+  }
+
+  private void applyPendingMerges(
+      Map<String, IContainer> referencePointContainers,
+      Map<String, IReferencePoint> convertedMapping,
+      Map<String, LocalSyncStateStore.Binding> syncBindings,
+      IProgressMonitor monitor) {
+    List<PreSyncMergeItem> mergeItems = negotiation.getPendingMergeItems();
+    if (mergeItems == null || mergeItems.isEmpty()) {
+      return;
+    }
+    ISarosSession session = sessionManager.getSession();
+    SharedResourcesManager srm =
+        session != null ? session.getComponent(SharedResourcesManager.class) : null;
+    LocalSyncStateStore store = LocalSyncStateStore.getDefaultInstance();
+
+    for (PreSyncMergeItem item : mergeItems) {
+      String refPointId = item.getReferencePointId();
+      IReferencePoint refPoint =
+          item.getReferencePoint() != null
+              ? item.getReferencePoint()
+              : convertedMapping.get(refPointId);
+      IContainer container = referencePointContainers.get(refPointId);
+      LocalSyncStateStore.Binding binding =
+          syncBindings != null ? syncBindings.get(refPointId) : null;
+      java.nio.file.Path rootPath =
+          item.getLocalRootPath() != null
+              ? item.getLocalRootPath()
+              : (container != null && container.getLocation() != null
+                  ? container.getLocation().toFile().toPath()
+                  : null);
+      if (refPoint == null || container == null) {
+        continue;
+      }
+
+      saros.filesystem.IFile sarosFile = refPoint.getFile(item.getRelativePath());
+      Charset charset = StandardCharsets.UTF_8;
+      if (sarosFile != null) {
+        try {
+          String declared = sarosFile.getCharset();
+          if (declared != null && !declared.isEmpty()) {
+            charset = Charset.forName(declared);
+          }
+        } catch (IOException | IllegalCharsetNameException | UnsupportedCharsetException e) {
+          log.debug("Falling back to UTF-8 for merge item " + item.getPortablePath(), e);
+        }
+      }
+
+      final Charset effectiveCharset = charset;
+      final AtomicBoolean applied = new AtomicBoolean(false);
+      final AtomicReference<String> mergedTextRef = new AtomicReference<>("");
+      SWTUtils.runSafeSWTSync(
+          log,
+          () -> {
+            PreSyncMergeDialog dialog =
+                new PreSyncMergeDialog(SWTUtils.getShell(), item, effectiveCharset);
+            if (dialog.open() == IDialogConstants.OK_ID) {
+              applied.set(true);
+              mergedTextRef.set(dialog.getMergedText());
+            }
+          });
+
+      IFile eclipseFile =
+          container.getFile(org.eclipse.core.runtime.Path.fromPortableString(item.getPortablePath()));
+      java.nio.file.Path absPath =
+          rootPath != null ? rootPath.resolve(item.getRelativePath()) : null;
+
+      if (applied.get()) {
+        byte[] mergedBytes = mergedTextRef.get().getBytes(effectiveCharset);
+        try {
+          FileUtils.writeFile(new ByteArrayInputStream(mergedBytes), eclipseFile);
+          eclipseFile.refreshLocal(IResource.DEPTH_ZERO, monitor);
+        } catch (CoreException e) {
+          log.error("Failed to write merged Pre-Sync file " + item.getPortablePath(), e);
+          continue;
+        }
+        if (session != null && session.getConcurrentDocumentClient() != null && sarosFile != null) {
+          session.getConcurrentDocumentClient().reset(sarosFile);
+        }
+        if (srm != null && session != null && session.hasWriteAccess()) {
+          srm.syncIncludedResource(refPoint, eclipseFile);
+        }
+        if (binding != null && absPath != null) {
+          store.updateFile(binding, item.getRelativePath(), absPath);
+        }
+      } else {
+        if (rootPath != null) {
+          try {
+            LocalBackupUtil.createLocalBackup(
+                refPoint, rootPath, item.getRelativePath(), item.getLocalBytes());
+          } catch (IOException e) {
+            log.warn("Failed to create .backup for canceled merge " + item.getPortablePath(), e);
+          }
+        }
+        try {
+          IContainer parent = eclipseFile.getParent();
+          if (parent != null && parent.exists()) {
+            parent.refreshLocal(IResource.DEPTH_ONE, monitor);
+          }
+        } catch (CoreException e) {
+          log.debug("Failed to refresh parent after merge backup", e);
+        }
+        SWTUtils.runSafeSWTAsync(
+            log,
+            () -> {
+              if (org.eclipse.ui.PlatformUI.isWorkbenchRunning()) {
+                org.eclipse.ui.PlatformUI.getWorkbench()
+                    .getDecoratorManager()
+                    .update("saros.ui.decorators.SharedResourceDecorator");
+              }
+            });
+        if (binding != null && absPath != null) {
+          store.updateFile(binding, item.getRelativePath(), absPath);
+        }
+      }
+    }
   }
 
   private boolean confirmOverwritingResources(Map<String, FileListDiff> modifiedResources) {

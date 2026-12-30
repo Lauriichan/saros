@@ -6,6 +6,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import saros.activities.IActivity;
 import saros.annotations.Component;
 import saros.filesystem.IFile;
+import saros.filesystem.IResource;
 import saros.repackaged.picocontainer.Startable;
 import saros.session.IActivityConsumer;
 import saros.session.ISarosSession;
@@ -118,5 +119,13 @@ public class UserEditorStateManager implements IActivityConsumer, Startable {
       result.addAll(state.getOpenEditors());
     }
     return result;
+  }
+
+  /** Removes a newly excluded file or folder from every tracked remote user's editor state. */
+  public void removeResource(IResource resource) {
+    if (resource == null) return;
+    for (UserEditorState state : userEditorStates.values()) {
+      state.removeResource(resource);
+    }
   }
 }

@@ -18,11 +18,14 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import saros.activities.EditorActivity;
+import saros.activities.FileActivity;
+import saros.activities.FolderDeletedActivity;
 import saros.activities.IActivity;
 import saros.activities.TextSelectionActivity;
 import saros.activities.ViewportActivity;
 import saros.editor.remote.UserEditorStateManager;
 import saros.filesystem.IFile;
+import saros.filesystem.IFolder;
 import saros.filesystem.ShareSelectionFilter;
 import saros.lsp.editor.LspEditorManager;
 import saros.lsp.filesystem.LspReferencePoint;
@@ -31,8 +34,10 @@ import saros.lsp.protocol.SarosProtocol.EditorUriParams;
 import saros.lsp.protocol.SarosProtocol.EmptyParams;
 import saros.lsp.protocol.SarosProtocol.Position;
 import saros.lsp.protocol.SarosProtocol.Range;
+import saros.lsp.protocol.SarosProtocol.RemoteEditorActivityNotification;
 import saros.lsp.protocol.SarosProtocol.SessionInfo;
 import saros.lsp.service.SarosRpcService;
+import saros.lsp.session.LspActivityExecutor;
 import saros.lsp.session.LspClientBridge;
 import saros.net.xmpp.JID;
 import saros.preferences.PreferenceStore;
@@ -204,6 +209,7 @@ public class LspEditorManagerTest {
     ISarosSession session = EasyMock.createMock(ISarosSession.class);
     EasyMock.expect(session.getID()).andReturn("sess-ns").anyTimes();
     EasyMock.expect(session.isHost()).andReturn(true).anyTimes();
+    EasyMock.expect(session.hasWriteAccess()).andReturn(true).anyTimes();
     EasyMock.expect(session.getHost()).andReturn(local).anyTimes();
     EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
     EasyMock.expect(session.getUsers()).andReturn(List.of(local, remote)).anyTimes();
@@ -272,5 +278,78 @@ public class LspEditorManagerTest {
     assertEquals(1, emitted.size());
     assertTrue(emitted.get(0) instanceof ViewportActivity);
     assertEquals(bgFile, ((ViewportActivity) emitted.get(0)).getResource());
+  }
+
+  @Test
+  public void testActivityExecutorRemoteFileRemovedAndFolderDeletedNotifyAndRefresh()
+      throws Exception {
+    Path root = tempFolder.newFolder("delete-sync-rp").toPath();
+    Path singleFile = root.resolve("Gone.java");
+    Path subDir = root.resolve("pkg");
+    Path nestedFile = subDir.resolve("Inside.java");
+    Files.createDirectories(subDir);
+    Files.writeString(singleFile, "class Gone {}\n", StandardCharsets.UTF_8);
+    Files.writeString(nestedFile, "class Inside {}\n", StandardCharsets.UTF_8);
+
+    LspReferencePoint rp = new LspReferencePoint("del", root);
+    IFile lspSingle = rp.getFile("Gone.java");
+    IFolder lspSubDir = rp.getFolder("pkg");
+    IFile lspNested = rp.getFile("pkg/Inside.java");
+
+    User local = new User(new JID("alice@example.org/res"), true, true, new PreferenceStore());
+    User remote = new User(new JID("bob@example.org/Saros"), false, false, new PreferenceStore());
+    List<RemoteEditorActivityNotification> events = new ArrayList<>();
+    java.util.concurrent.atomic.AtomicInteger treeRefreshes =
+        new java.util.concurrent.atomic.AtomicInteger(0);
+    LspClientBridge bridge =
+        new LspClientBridge() {
+          @Override
+          public void notifyRemoteEditorActivity(RemoteEditorActivityNotification notification) {
+            events.add(notification);
+          }
+        };
+
+    ISarosSession session = EasyMock.createMock(ISarosSession.class);
+    EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
+    EasyMock.replay(session);
+
+    LspEditorManager em = new LspEditorManager(session, bridge);
+    em.setOnResourceTreeChanged(treeRefreshes::incrementAndGet);
+    LspActivityExecutor executor = new LspActivityExecutor(session, em);
+
+    // 1. FileActivity.REMOVED notifies DELETED, clears open buffer & active tracking, deletes file, refreshes tree
+    em.openLocalDocument(lspSingle, "class Gone {}\n", "LF");
+    em.activateLocalDocument(lspSingle);
+    assertTrue(em.getOpenEditors().contains(lspSingle));
+
+    executor.receive(
+        new FileActivity(
+            remote, FileActivity.Type.REMOVED, FileActivity.Purpose.ACTIVITY, lspSingle, null, null, null));
+
+    assertFalse(Files.exists(singleFile));
+    assertFalse(em.getOpenEditors().contains(lspSingle));
+    assertNull(em.getActiveFileForUser("alice@example.org"));
+    assertEquals(1, treeRefreshes.get());
+    assertTrue(
+        events.stream()
+            .anyMatch(e -> "DELETED".equals(e.action) && singleFile.toUri().toString().equals(e.uri)));
+
+    // 2. FolderDeletedActivity notifies DELETED for open child + FOLDER_DELETED for folder, deletes recursively, refreshes tree
+    events.clear();
+    String expectedFolderUri = subDir.toUri().toString();
+    em.openLocalDocument(lspNested, "class Inside {}\n", "LF");
+    executor.receive(new FolderDeletedActivity(remote, lspSubDir));
+
+    assertFalse(Files.exists(subDir));
+    assertFalse(Files.exists(nestedFile));
+    assertFalse(em.getOpenEditors().contains(lspNested));
+    assertEquals(2, treeRefreshes.get());
+    assertTrue(
+        events.stream()
+            .anyMatch(e -> "DELETED".equals(e.action) && nestedFile.toUri().toString().equals(e.uri)));
+    assertTrue(
+        events.stream()
+            .anyMatch(
+                e -> "FOLDER_DELETED".equals(e.action) && expectedFolderUri.equals(e.uri)));
   }
 }

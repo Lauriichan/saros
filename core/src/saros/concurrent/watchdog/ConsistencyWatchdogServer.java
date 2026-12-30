@@ -208,6 +208,7 @@ public class ConsistencyWatchdogServer extends AbstractActivityProducer
     Set<IFile> allEditors = new HashSet<>();
     allEditors.addAll(localEditors);
     allEditors.addAll(remoteEditors);
+    allEditors.removeIf(file -> !session.isShared(file));
 
     /*
      * Purge checksums from documents which have been closed since the last

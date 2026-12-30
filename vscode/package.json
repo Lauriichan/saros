@@ -2,7 +2,7 @@
   "name": "saros-vscode",
   "displayName": "Saros",
   "description": "Real-time collaborative editing for VS Code and VSCodium powered by Saros.",
-  "version": "17.0.0",
+  "version": "17.1.0",
   "publisher": "saros-project",
   "license": "GPL-2.0-only",
   "repository": {
@@ -232,13 +232,19 @@
         "command": "saros.includeResource",
         "title": "Add to Session",
         "category": "Saros",
-        "enablement": "saros.inSession && resourcePath in saros.excludedResourcePaths"
+        "enablement": "saros.inSession && saros.hasWriteAccess && resourcePath in saros.excludedResourcePaths"
       },
       {
         "command": "saros.excludeResource",
         "title": "Remove from Session",
         "category": "Saros",
-        "enablement": "saros.inSession && resourcePath in saros.sharedResourcePaths"
+        "enablement": "saros.inSession && saros.hasWriteAccess && resourcePath in saros.sharedResourcePaths"
+      },
+      {
+        "command": "saros.addProjectToSession",
+        "title": "Add Project to Session",
+        "category": "Saros",
+        "icon": "media/icons/session_add_contacts_tsk.png"
       }
     ],
     "menus": {
@@ -387,6 +393,23 @@
         }
       ],
       "explorer/context": [
+        {
+          "command": "saros.addProjectToSession",
+          "when": "saros.inSession && explorerResourceIsFolder && resourcePath in saros.unsharedProjectPaths",
+          "group": "saros@0"
+        },
+        {
+          "command": "saros.includeResource",
+          "when": "saros.inSession && (resourcePath in saros.sharedResourcePaths || resourcePath in saros.excludedResourcePaths)",
+          "group": "saros@1"
+        },
+        {
+          "command": "saros.excludeResource",
+          "when": "saros.inSession && (resourcePath in saros.sharedResourcePaths || resourcePath in saros.excludedResourcePaths)",
+          "group": "saros@2"
+        }
+      ],
+      "editor/title/context": [
         {
           "command": "saros.includeResource",
           "when": "saros.inSession && (resourcePath in saros.sharedResourcePaths || resourcePath in saros.excludedResourcePaths)",

@@ -2,7 +2,7 @@ plugins {
     id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
-val sarosVersion: String = (ext.get("sarosVersion") as String?) ?: "17.0.0"
+val sarosVersion: String = (ext.get("sarosVersion") as String?) ?: "17.1.0"
 val versionQualifier: String = (ext.get("versionQualifier") as String?) ?: ""
 val intellijHome: String? = ext.get("intellijHome") as String?
 val intellijSandboxDir: String? = ext.get("intellijSandboxDir") as String?

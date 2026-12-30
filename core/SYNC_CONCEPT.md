@@ -91,6 +91,7 @@ The dialog is displayed **only** when `CONFLICT` or `LOCAL_ONLY_CHANGED` (or `MO
 | **`PULL`** | Accept the remote/host version *(default on conflict; removes `LOCAL_ONLY` or replaces `MODIFIED`)* | Always |
 | **`PUSH`** | Upload the local version to the host/server *(replaces `MODIFIED` or creates `LOCAL_ONLY` remotely)* | Only with write access (`WRITE_ACCESS` / `PROJECT_MEMBER`+) |
 | **`EXCLUDE_LOCAL`** | Keep the local file untouched **and** record it in the local `.sarosignore` *(prevents overwriting without altering remote)* | Always |
+| **`MERGE`** | Snapshot the local bytes, download the remote version normally, and open the IDE's manual hunk-by-hunk merge dialog after negotiation finishes (applying the chosen merged result locally and syncing it to peers) | Only with write access, non-binary files present on both sides |
 
 ### 3.3 Global Actions
 - ***Accept All Remote*** — sets every entry to `PULL`.
@@ -111,9 +112,9 @@ The dialog is displayed **only** when `CONFLICT` or `LOCAL_ONLY_CHANGED` (or `MO
 1. **Detection:** During `AbstractIncomingResourceNegotiation`, the client builds the `FileListDiff` against the selected local folder (without a `SyncBaseline`).
 2. **Decision:** If divergences exist, the IDE opens the Pre-Sync dialog and builds the **`PreSyncPlan`** (`Map<Path, FileSyncResolution>`).
 3. **`EXCLUDE_LOCAL` first:** Every path marked `EXCLUDE_LOCAL` is registered **before** transfer via `ShareSelectionRegistry.excludeResource(...)` and saved in the local `.sarosignore` — guaranteeing the transfer never overwrites or deletes it.
-4. **`PUSH` protection during incoming transfer:** Every path marked `PUSH` is temporarily excluded from incoming overwrite/deletion (local bytes remain intact).
-5. **`PULL` transfer:** All remaining (`PULL`) files proceed normally through the existing Saros archive/recovery transfer.
-6. **Follow-up `PUSH`:** Immediately after the negotiation finishes successfully (provided `WRITE_ACCESS` is held), the client sends all `PUSH` files as standard Saros activities (`FileActivity.created(...)` with LF normalization for text files, and `FolderCreatedActivity` for new folders; optionally with a brief host-side confirmation).
+4. **`PUSH` protection during incoming transfer:** Every path marked `PUSH` is temporarily excluded from incoming overwrite/deletion (local bytes remain intact). Paths marked `MERGE` have their pre-transfer local bytes snapshotted and are intentionally left unprotected so the remote bytes arrive normally.
+5. **`PULL` / `MERGE` transfer:** All `PULL` and `MERGE` files proceed normally through the existing Saros archive/recovery transfer.
+6. **Follow-up `PUSH` & manual `MERGE`:** Immediately after the negotiation finishes successfully (provided `WRITE_ACCESS` is held), the client sends all `PUSH` files as standard Saros activities (`FileActivity.created(...)` with LF normalization for text files, and `FolderCreatedActivity` for new folders; optionally with a brief host-side confirmation). For any `MERGE` file whose local snapshot differs from the transferred remote bytes (`PreSyncMergeItem`), the IDE opens its post-negotiation manual merge workflow (hunk choices `LOCAL` / `REMOTE` / `BOTH`), writes the merged content, and synchronizes it to peers.
 
 ### 4.2 Standalone Server Sessions
 The local IDEs use the **exact same Pre-Sync dialog and `PreSyncPlan`**. In addition, the client persists the last synchronized **`(lastSyncedEventId, lastSyncedAuditGeneration)`** per server project (not `snapshotId`, because snapshots may run lazily or be disabled!). The server compares this pair against `audit-meta.json`, reports `UP_TO_DATE` / `FAST_FORWARD_LOCAL_AHEAD` / `REMOTE_AHEAD` / `DIVERGED` (including rollback/timeline-switch detection when `auditGeneration` differs) plus `activeOpenFiles[]`, automatically creates a **`PRE_LOCAL_SYNC`** safety snapshot before any offline push (if `snapshotsEnabled == true`) under the per-project lock, and records all pushed changes in the project audit log.
@@ -135,13 +136,14 @@ The local IDEs use the **exact same Pre-Sync dialog and `PreSyncPlan`**. In addi
 
 ### 6.1 Shared `saros.core` Types (`saros.negotiation.presync`)
 - **`FileSyncStatus` (enum):** `IDENTICAL`, `REMOTE_ONLY_CHANGED`, `LOCAL_ONLY_CHANGED`, `CONFLICT` *(3-way)*, plus `MODIFIED`, `LOCAL_ONLY`, `REMOTE_ONLY` *(2-way fallback without `localBase`)*.
-- **`FileSyncResolution` (enum):** `PULL`, `PUSH`, `EXCLUDE_LOCAL`.
+- **`FileSyncResolution` (enum):** `PULL`, `PUSH`, `EXCLUDE_LOCAL`, `MERGE`.
 - **`SyncBaseline` (optional interface/record):** `state` (`NONE` / `UP_TO_DATE` / `FAST_FORWARD_LOCAL_AHEAD` / `REMOTE_AHEAD` / `DIVERGED`), `serverLastEventId` (`BigInteger` decimal string), `currentGeneration` (`BigInteger` decimal string), `timelineChanged` (`boolean`), `serverChangesSince` (optional, if still retained in `audit.jsonl`), `activeOpenFiles` (`Set<Path>`).
 - **`PreSyncFileEntry`:** `relativePath` (portable `/`-separated string), `status`, `localSize`, `remoteSize`, `openByRemoteUsers`, `binary`, `defaultResolution`.
-- **`PreSyncPlan`:** `Map<Path, FileSyncResolution>` plus helpers `getPullPaths()`, `getPushPaths()`, `getExcludeLocalPaths()`, `hasInteractiveChanges()`.
+- **`PreSyncPlan`:** `Map<Path, FileSyncResolution>` plus helpers `getPullPaths()`, `getPushPaths()`, `getExcludeLocalPaths()`, `getMergePaths()`, `hasInteractiveChanges()`, `withWriteAccess(boolean)`.
+- **`PreSyncMergeItem` & `PreSyncMergeHelper`:** Immutable pre/post-transfer byte snapshot and pure-Java line-based hunk/LCS merge helper (`canMerge`, `computeHunks` with 2,000,000-cell fallback, `computeCommonBaseText`/`Bytes`, `buildMergedText` supporting `LOCAL` / `REMOTE` / `BOTH`).
 - **Integration in `AbstractIncomingResourceNegotiation`:**
   - Optional pre-sync hook after `FileListDiff` / 3-way computation (`localCurrent` / `localBase` / `remoteCurrent`) and before archive / missing-files requests.
-  - Applies `EXCLUDE_LOCAL` via `ShareSelectionRegistry`, skips `PUSH` paths during overwrite/deletion, updates `lastSyncedChecksums` incrementally per confirmed file, and passes `plan.getPushPaths()` to a post-negotiation callback (P2P: standard `FileActivity` dispatches; server: `PUSH_OFFLINE_SYNC` batch).
+  - Applies `EXCLUDE_LOCAL` via `ShareSelectionRegistry`, captures pre-transfer snapshots for `MERGE` paths, skips `PUSH` paths during overwrite/deletion, exposes differing `MERGE` snapshots via `getPendingMergeItems()` after transfer, updates `lastSyncedChecksums` incrementally per confirmed file, and passes `plan.getPushPaths()` to a post-negotiation callback (P2P: standard `FileActivity` dispatches; server: `PUSH_OFFLINE_SYNC` batch).
 - **Locally stored client baseline (`~/.saros/sync-state/<key>.json`, never synchronized):**
   - Stores per `(peerOrServerBareJid, projectIdOrRefPointId, localPath)` incrementally **`lastSyncedChecksums: Map<relativePath, checksum>`** (`localBase`, identical for P2P and server!) and, for server sessions, additionally **`(lastSyncedEventId, lastSyncedAuditGeneration)`** (decimal strings).
 

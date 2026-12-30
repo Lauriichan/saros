@@ -15,6 +15,7 @@ import java.awt.FlowLayout;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 import javax.swing.JButton;
 import javax.swing.JPanel;
 import javax.swing.JTree;
@@ -216,6 +218,53 @@ public class SelectIncomingResourcesPage extends AbstractWizardPage {
     summaryLabel.setText("Selected " + selected + " of " + total + " files to synchronize");
   }
 
+  @NotNull
+  static ShareSelectionFilter buildFilterForProject(
+      @NotNull Collection<Path> allFiles, @NotNull Predicate<Path> isChecked) {
+    Set<Path> included = new HashSet<>();
+    Set<Path> excluded = new HashSet<>();
+
+    Map<Path, List<Path>> byTopLevel = new LinkedHashMap<>();
+    for (Path file : allFiles) {
+      if (file.getNameCount() == 0) {
+        continue;
+      }
+      byTopLevel.computeIfAbsent(file.getName(0), k -> new ArrayList<>()).add(file);
+    }
+
+    for (Map.Entry<Path, List<Path>> group : byTopLevel.entrySet()) {
+      Path top = group.getKey();
+      List<Path> files = group.getValue();
+      if (files.size() == 1 && files.get(0).getNameCount() == 1) {
+        Path rootFile = files.get(0);
+        if (isChecked.test(rootFile)) {
+          included.add(rootFile);
+        } else {
+          excluded.add(rootFile);
+        }
+        continue;
+      }
+
+      boolean anyChecked = false;
+      List<Path> unchecked = new ArrayList<>();
+      for (Path file : files) {
+        if (isChecked.test(file)) {
+          anyChecked = true;
+        } else {
+          unchecked.add(file);
+        }
+      }
+      if (anyChecked) {
+        included.add(top);
+        excluded.addAll(unchecked);
+      } else {
+        excluded.add(top);
+      }
+    }
+
+    return new ShareSelectionFilter(included, excluded, true);
+  }
+
   /**
    * Builds a {@link ShareSelectionFilter} for every incoming reference point ID matching the
    * currently checked tree nodes.
@@ -224,18 +273,15 @@ public class SelectIncomingResourcesPage extends AbstractWizardPage {
   public Map<String, ShareSelectionFilter> buildFilters() {
     Map<String, ShareSelectionFilter> result = new HashMap<>();
     for (Map.Entry<String, ProjectFiles> entry : projectsById.entrySet()) {
-      Set<Path> included = new HashSet<>();
-      Set<Path> excluded = new HashSet<>();
       ProjectFiles pf = entry.getValue();
-      for (Path file : pf.allFiles) {
-        CheckedTreeNode node = pf.nodesByPath.get(file);
-        if (node != null && node.isChecked()) {
-          included.add(file);
-        } else {
-          excluded.add(file);
-        }
-      }
-      result.put(entry.getKey(), new ShareSelectionFilter(included, excluded, false));
+      result.put(
+          entry.getKey(),
+          buildFilterForProject(
+              pf.allFiles,
+              file -> {
+                CheckedTreeNode node = pf.nodesByPath.get(file);
+                return node != null && node.isChecked();
+              }));
     }
     return result;
   }

@@ -146,6 +146,21 @@ public class SarosSessionManager implements ISarosSessionManager {
         }
       };
 
+  private final ISessionListener activeSessionListener =
+      new ISessionListener() {
+        @Override
+        public void userLeft(User user) {
+          if (user == null || user.getJID() == null) return;
+          JID leftJid = user.getJID();
+          for (ResourceNegotiation negotiation : currentResourceNegotiations.list()) {
+            JID peer = negotiation.getPeer();
+            if (peer != null && peer.strictlyEquals(leftJid)) {
+              negotiation.localCancel(null, CancelOption.DO_NOT_NOTIFY_PEER);
+            }
+          }
+        }
+      };
+
   public SarosSessionManager(
       IContainerContext context,
       SessionNegotiationFactory sessionNegotiationFactory,
@@ -242,6 +257,7 @@ public class SarosSessionManager implements ISarosSessionManager {
       }
 
       session = new SarosSession(sessionID, localUserJID, hostProperties, context);
+      session.addListener(activeSessionListener);
 
       sessionStarting(session);
       session.start();
@@ -313,7 +329,9 @@ public class SarosSessionManager implements ISarosSessionManager {
 
       log.debug("terminating all running negotiations");
 
-      if (!terminateNegotiations()) log.warn("there are still running negotiations");
+      if (!terminateNegotiations(reason)) log.warn("there are still running negotiations");
+
+      session.removeListener(activeSessionListener);
 
       sessionEnding(session);
 
@@ -787,14 +805,28 @@ public class SarosSessionManager implements ISarosSessionManager {
     }
   }
 
-  private boolean terminateNegotiations() {
+  private boolean terminateNegotiations(SessionEndReason reason) {
+    final String cancelMessage;
+    final CancelOption cancelOption;
 
-    for (SessionNegotiation negotiation : currentSessionNegotiations.list()) {
-      negotiation.localCancel(null, CancelOption.NOTIFY_PEER);
+    if (reason == SessionEndReason.LOCAL_USER_LEFT) {
+      cancelMessage = null;
+      cancelOption = CancelOption.NOTIFY_PEER;
+    } else if (reason == SessionEndReason.HOST_LEFT || reason == SessionEndReason.KICKED) {
+      cancelMessage = null;
+      cancelOption = CancelOption.DO_NOT_NOTIFY_PEER;
+    } else {
+      cancelMessage = "Connection lost";
+      cancelOption = CancelOption.NOTIFY_PEER;
     }
 
-    for (ResourceNegotiation negotiation : currentResourceNegotiations.list())
-      negotiation.localCancel(null, CancelOption.NOTIFY_PEER);
+    for (SessionNegotiation negotiation : currentSessionNegotiations.list()) {
+      negotiation.localCancel(cancelMessage, cancelOption);
+    }
+
+    for (ResourceNegotiation negotiation : currentResourceNegotiations.list()) {
+      negotiation.localCancel(cancelMessage, cancelOption);
+    }
 
     log.trace("waiting for all session and resource negotiations to terminate");
 

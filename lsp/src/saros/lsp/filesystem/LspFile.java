@@ -76,6 +76,32 @@ public class LspFile extends LspResource implements IFile {
 
   @Override
   public void delete() throws IOException {
-    Files.deleteIfExists(getLocation());
+    deleteWithRetry(getLocation());
+  }
+
+  /**
+   * Deletes {@code path} if it exists, retrying briefly on transient {@link IOException}s (e.g.
+   * short file-handle locks from {@code redhat.java} or VS Code on Windows).
+   */
+  public static void deleteWithRetry(Path path) throws IOException {
+    final int maxAttempts = 4;
+    IOException last = null;
+    for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        Files.deleteIfExists(path);
+        return;
+      } catch (IOException e) {
+        last = e;
+        if (attempt < maxAttempts) {
+          try {
+            Thread.sleep(50L);
+          } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw e;
+          }
+        }
+      }
+    }
+    throw last;
   }
 }

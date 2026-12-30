@@ -389,6 +389,7 @@ public class Messages extends NLS {
   public static String FollowThisPersonAction_stop_follow_tooltip;
 
   public static String SharedBaseResourceDecorator_shared;
+  public static String SharedBaseResourceDecorator_not_synced;
 
   public static String SubscriptionManager_incoming_subscription_request_title;
   public static String SubscriptionManager_incoming_subscription_request_message;

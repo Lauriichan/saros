@@ -285,6 +285,15 @@ public class FileList {
     return root.getMetaData(path);
   }
 
+  /**
+   * Returns the stored Adler-32 checksum for {@code path}, or {@code null} if the path is absent or
+   * has no metadata.
+   */
+  public Long getChecksum(String path) {
+    MetaData meta = getMetaData(path);
+    return meta != null ? meta.checksum : null;
+  }
+
   /** Creates an empty file list. */
   FileList() {
     this.root = File.createRoot();

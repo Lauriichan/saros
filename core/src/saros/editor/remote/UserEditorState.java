@@ -1,7 +1,9 @@
 package saros.editor.remote;
 
+import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Objects;
 import java.util.Set;
 import org.apache.log4j.Logger;
 import saros.activities.EditorActivity;
@@ -10,6 +12,7 @@ import saros.activities.ViewportActivity;
 import saros.editor.text.LineRange;
 import saros.editor.text.TextSelection;
 import saros.filesystem.IFile;
+import saros.filesystem.IResource;
 import saros.session.AbstractActivityConsumer;
 import saros.session.IActivityConsumer;
 
@@ -152,5 +155,32 @@ public class UserEditorState {
 
     return new EditorState(
         activeEditor.getFile(), activeEditor.getViewport(), activeEditor.getSelection());
+  }
+
+  synchronized void removeResource(IResource resource) {
+    if (resource == null) return;
+    if (resource.getType() == IResource.Type.FILE) {
+      EditorState removed = openEditors.remove(resource);
+      if (removed != null && removed.equals(activeEditor)) {
+        activeEditor = null;
+      }
+      return;
+    }
+    if (resource.getType() == IResource.Type.FOLDER) {
+      Path targetRel = resource.getReferencePointRelativePath().normalize();
+      openEditors
+          .keySet()
+          .removeIf(
+              file ->
+                  Objects.equals(file.getReferencePoint(), resource.getReferencePoint())
+                      && file.getReferencePointRelativePath().normalize().startsWith(targetRel));
+      if (activeEditor != null) {
+        IFile activeFile = activeEditor.getFile();
+        if (Objects.equals(activeFile.getReferencePoint(), resource.getReferencePoint())
+            && activeFile.getReferencePointRelativePath().normalize().startsWith(targetRel)) {
+          activeEditor = null;
+        }
+      }
+    }
   }
 }

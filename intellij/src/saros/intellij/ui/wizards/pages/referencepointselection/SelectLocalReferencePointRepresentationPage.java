@@ -18,12 +18,18 @@ import java.awt.BorderLayout;
 import java.awt.Font;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.swing.JButton;
 import javax.swing.JPanel;
 import javax.swing.event.DocumentEvent;
@@ -48,20 +54,43 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
 
   private final Map<String, ProjectRow> rowsByName = new HashMap<>();
   private final List<ProjectRow> rows = new ArrayList<>();
+  private final Set<Path> alreadySharedPaths = new HashSet<>();
+  private final JBLabel validationLabel = new JBLabel(" ");
   private boolean updatingOpenModes;
 
   public SelectLocalReferencePointRepresentationPage(
       String id,
       PageActionListener pageActionListener,
       List<ResourceNegotiationData> resourceNegotiationData) {
+    this(id, pageActionListener, resourceNegotiationData, null, Collections.emptySet());
+  }
+
+  public SelectLocalReferencePointRepresentationPage(
+      String id,
+      PageActionListener pageActionListener,
+      List<ResourceNegotiationData> resourceNegotiationData,
+      @Nullable Project wizardProject,
+      @NotNull Set<Path> alreadySharedPaths) {
 
     super(id, pageActionListener);
+
+    for (Path p : alreadySharedPaths) {
+      if (p != null) {
+        this.alreadySharedPaths.add(p.toAbsolutePath().normalize());
+      }
+    }
+
+    validationLabel.setForeground(JBColor.RED);
+    validationLabel.setBorder(JBUI.Borders.emptyTop(4));
+    validationLabel.setVisible(false);
 
     setLayout(new BorderLayout(0, JBUI.scale(6)));
     if (resourceNegotiationData.size() > 1) {
       add(createBulkApplyBar(), BorderLayout.NORTH);
     }
-    add(createProjectTable(resourceNegotiationData), BorderLayout.CENTER);
+    add(createProjectTable(resourceNegotiationData, wizardProject), BorderLayout.CENTER);
+    add(validationLabel, BorderLayout.SOUTH);
+    updateValidationUi(validateAllRows());
   }
 
   private JPanel createBulkApplyBar() {
@@ -98,7 +127,8 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
     return bar;
   }
 
-  private JBScrollPane createProjectTable(List<ResourceNegotiationData> dataList) {
+  private JBScrollPane createProjectTable(
+      List<ResourceNegotiationData> dataList, @Nullable Project wizardProject) {
     JPanel grid = new JPanel(new GridBagLayout());
     grid.setBorder(JBUI.Borders.empty(4));
 
@@ -122,13 +152,16 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
     gbc.weightx = 0.0;
     grid.add(boldHeader("Open"), gbc);
 
-    Project defaultProject = getDefaultProject();
+    Project defaultProject = wizardProject != null ? wizardProject : getDefaultProject();
     String defaultBaseDir = ProjectUtil.getBaseDir();
+    boolean hasExistingSharedProjects = !alreadySharedPaths.isEmpty();
 
     int rowIndex = 0;
     for (ResourceNegotiationData data : dataList) {
       gbc.gridy++;
-      ProjectRow row = new ProjectRow(data, defaultProject, defaultBaseDir, rowIndex == 0);
+      ProjectRow row =
+          new ProjectRow(
+              data, defaultProject, defaultBaseDir, rowIndex == 0, hasExistingSharedProjects);
       rowIndex++;
       rows.add(row);
       rowsByName.put(data.getReferencePointName(), row);
@@ -191,17 +224,94 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
     }
   }
 
+  @Nullable
+  private String validateAllRows() {
+    List<Path> resolvedTargets = new ArrayList<>(rows.size());
+    List<String> resolvedNames = new ArrayList<>(rows.size());
+    for (ProjectRow row : rows) {
+      ValidationResult result = row.validate();
+      if (!result.valid) {
+        return result.errorMessage;
+      }
+      if (result.resolvedTargetDir != null) {
+        for (int i = 0; i < resolvedTargets.size(); i++) {
+          if (pathsOverlap(resolvedTargets.get(i), result.resolvedTargetDir)) {
+            return "Target directories for '"
+                + resolvedNames.get(i)
+                + "' and '"
+                + row.name
+                + "' overlap.";
+          }
+        }
+        resolvedTargets.add(result.resolvedTargetDir);
+        resolvedNames.add(row.name);
+      }
+    }
+    return null;
+  }
+
+  private void updateValidationUi(@Nullable String errorMessage) {
+    if (errorMessage != null && !errorMessage.isEmpty()) {
+      validationLabel.setText(errorMessage);
+      validationLabel.setVisible(true);
+    } else {
+      validationLabel.setText(" ");
+      validationLabel.setVisible(false);
+    }
+  }
+
   private void checkValidityState() {
+    String error = validateAllRows();
+    updateValidationUi(error);
     if (wizard == null) {
       return;
     }
-    for (ProjectRow row : rows) {
-      if (!row.isValid()) {
-        wizard.disableNextButton();
-        return;
-      }
+    if (error != null) {
+      wizard.disableNextButton();
+    } else {
+      wizard.enableNextButton();
     }
-    wizard.enableNextButton();
+  }
+
+  public void revalidateState() {
+    checkValidityState();
+  }
+
+  @Nullable
+  public String validateRow(@NotNull String referencePointName) {
+    ProjectRow row = rowsByName.get(referencePointName);
+    if (row == null) {
+      return "Could not find row for '" + referencePointName + "'.";
+    }
+    ValidationResult result = row.validate();
+    return result.valid ? null : result.errorMessage;
+  }
+
+  @Nullable
+  public Project getSelectedProject(@NotNull String referencePointName) {
+    ProjectRow row = rowsByName.get(referencePointName);
+    return row != null ? row.project : null;
+  }
+
+  @Nullable
+  public LocalRepresentationOption getRepresentationOption(@NotNull String referencePointName) {
+    ProjectRow row = rowsByName.get(referencePointName);
+    if (row == null) {
+      return null;
+    }
+    return row.modeCombo.getSelectedItem() == RowMode.USE_EXISTING
+        ? LocalRepresentationOption.USE_EXISTING_DIRECTORY
+        : LocalRepresentationOption.CREATE_NEW_DIRECTORY;
+  }
+
+  @Nullable
+  public Path getResolvedTargetDirectory(@NotNull String referencePointName) {
+    ProjectRow row = rowsByName.get(referencePointName);
+    if (row == null) {
+      return null;
+    }
+    ValidationResult result = row.validate();
+    return result.valid ? result.resolvedTargetDir : null;
   }
 
   @Nullable
@@ -228,7 +338,7 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
 
   @Override
   public boolean isNextButtonEnabled() {
-    return true;
+    return validateAllRows() == null;
   }
 
   @Override
@@ -237,7 +347,120 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
     checkValidityState();
   }
 
-  private enum RowMode {
+  static boolean pathsOverlap(@NotNull Path a, @NotNull Path b) {
+    Path p1 = a.toAbsolutePath().normalize();
+    Path p2 = b.toAbsolutePath().normalize();
+    return p1.equals(p2) || p1.startsWith(p2) || p2.startsWith(p1);
+  }
+
+  static final class ValidationResult {
+    final boolean valid;
+    @Nullable final String errorMessage;
+    @Nullable final Path resolvedTargetDir;
+    final boolean createFullTargetDirectly;
+
+    private ValidationResult(
+        boolean valid,
+        @Nullable String errorMessage,
+        @Nullable Path resolvedTargetDir,
+        boolean createFullTargetDirectly) {
+      this.valid = valid;
+      this.errorMessage = errorMessage;
+      this.resolvedTargetDir = resolvedTargetDir;
+      this.createFullTargetDirectly = createFullTargetDirectly;
+    }
+
+    static ValidationResult ok(@NotNull Path resolvedTargetDir, boolean createFullTargetDirectly) {
+      return new ValidationResult(true, null, resolvedTargetDir, createFullTargetDirectly);
+    }
+
+    static ValidationResult invalid(@NotNull String errorMessage) {
+      return new ValidationResult(false, errorMessage, null, false);
+    }
+  }
+
+  @NotNull
+  static ValidationResult validateRowInput(
+      @NotNull RowMode mode,
+      @NotNull String projectName,
+      @Nullable String rawPath,
+      boolean hasProject,
+      @NotNull Set<Path> alreadySharedPaths) {
+    if (!hasProject) {
+      return ValidationResult.invalid("No open IntelliJ project is available.");
+    }
+    if (rawPath == null || rawPath.trim().isEmpty()) {
+      return ValidationResult.invalid(
+          "Enter or browse to a target directory for '" + projectName + "'.");
+    }
+
+    Path inputPath;
+    try {
+      inputPath = Paths.get(rawPath.trim()).toAbsolutePath().normalize();
+    } catch (InvalidPathException e) {
+      return ValidationResult.invalid("Invalid path syntax.");
+    }
+
+    if (mode == RowMode.USE_EXISTING) {
+      if (!Files.isDirectory(inputPath)) {
+        return ValidationResult.invalid("Directory does not exist: " + inputPath);
+      }
+      if (overlapsAny(inputPath, alreadySharedPaths)) {
+        return ValidationResult.invalid(
+            "Directory overlaps an already shared project in this session.");
+      }
+      return ValidationResult.ok(inputPath, false);
+    }
+
+    // CREATE_NEW
+    if (Files.isDirectory(inputPath)) {
+      Path candidate = inputPath.resolve(projectName).normalize();
+      if (Files.exists(candidate)) {
+        return ValidationResult.invalid(
+            "Folder '"
+                + projectName
+                + "' already exists in "
+                + inputPath
+                + " — switch Mode to 'Use existing' or choose another path.");
+      }
+      if (overlapsAny(candidate, alreadySharedPaths)) {
+        return ValidationResult.invalid(
+            "Target directory overlaps an already shared project in this session.");
+      }
+      return ValidationResult.ok(candidate, false);
+    }
+
+    if (!Files.exists(inputPath)) {
+      if (inputPath.getParent() == null || inputPath.getFileName() == null) {
+        return ValidationResult.invalid("Cannot create directory at " + inputPath);
+      }
+      Path anc = inputPath.getParent();
+      while (anc != null) {
+        if (Files.isRegularFile(anc)) {
+          return ValidationResult.invalid("Cannot create directory at " + inputPath);
+        }
+        anc = anc.getParent();
+      }
+      if (overlapsAny(inputPath, alreadySharedPaths)) {
+        return ValidationResult.invalid(
+            "Target directory overlaps an already shared project in this session.");
+      }
+      return ValidationResult.ok(inputPath, true);
+    }
+
+    return ValidationResult.invalid("Path points to an existing file, not a directory.");
+  }
+
+  private static boolean overlapsAny(@NotNull Path candidate, @NotNull Set<Path> sharedPaths) {
+    for (Path shared : sharedPaths) {
+      if (shared != null && pathsOverlap(candidate, shared)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  enum RowMode {
     CREATE_NEW("Create new"),
     USE_EXISTING("Use existing");
 
@@ -265,7 +488,8 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
         @NotNull ResourceNegotiationData data,
         @Nullable Project project,
         @Nullable String defaultBaseDir,
-        boolean isFirstRow) {
+        boolean isFirstRow,
+        boolean hasExistingSharedProjects) {
       this.name = data.getReferencePointName();
       this.project = project;
 
@@ -307,7 +531,12 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
                 }
               });
 
-      openCombo.setSelectedItem(isFirstRow ? OpenProjectMode.THIS_WINDOW : OpenProjectMode.NONE);
+      openCombo.setSelectedItem(
+          isFirstRow
+              ? (hasExistingSharedProjects
+                  ? OpenProjectMode.NEW_WINDOW
+                  : OpenProjectMode.THIS_WINDOW)
+              : OpenProjectMode.NONE);
       openCombo.addActionListener(e -> enforceSingleThisWindow(this));
       modeCombo.addActionListener(e -> checkValidityState());
 
@@ -364,12 +593,12 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
       }
     }
 
-    boolean isValid() {
-      if (project == null) {
-        return false;
-      }
-      String text = pathField.getText().trim();
-      return !text.isEmpty() && new File(text).isDirectory();
+    ValidationResult validate() {
+      RowMode mode =
+          modeCombo.getSelectedItem() instanceof RowMode
+              ? (RowMode) modeCombo.getSelectedItem()
+              : RowMode.CREATE_NEW;
+      return validateRowInput(mode, name, pathField.getText(), project != null, alreadySharedPaths);
     }
 
     @Nullable
@@ -377,17 +606,31 @@ public class SelectLocalReferencePointRepresentationPage extends AbstractWizardP
       if (project == null) {
         return null;
       }
-      String rawPath = pathField.getText().trim();
-      VirtualFile vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(Paths.get(rawPath));
-      if (vf == null || !vf.isDirectory()) {
+      ValidationResult result = validate();
+      if (!result.valid || result.resolvedTargetDir == null) {
         return null;
       }
       if (modeCombo.getSelectedItem() == RowMode.USE_EXISTING) {
+        VirtualFile vf =
+            LocalFileSystem.getInstance().refreshAndFindFileByNioFile(result.resolvedTargetDir);
+        if (vf == null || !vf.isDirectory()) {
+          return null;
+        }
         return new ReferencePointSelectionResult(
             LocalRepresentationOption.USE_EXISTING_DIRECTORY, project, null, null, vf);
       }
+
+      Path parent = result.resolvedTargetDir.getParent();
+      Path dirName = result.resolvedTargetDir.getFileName();
+      if (parent == null || dirName == null || result.createFullTargetDirectly) {
+        return null;
+      }
+      VirtualFile parentVf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(parent);
+      if (parentVf == null || !parentVf.isDirectory()) {
+        return null;
+      }
       return new ReferencePointSelectionResult(
-          LocalRepresentationOption.CREATE_NEW_DIRECTORY, project, name, vf, null);
+          LocalRepresentationOption.CREATE_NEW_DIRECTORY, project, dirName.toString(), parentVf, null);
     }
   }
 

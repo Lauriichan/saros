@@ -19,6 +19,7 @@ import saros.activities.NOPActivity;
 import saros.activities.PermissionActivity;
 import saros.activities.ProgressActivity;
 import saros.activities.ResourceTransportWrapper;
+import saros.activities.ShareSelectionActivity;
 import saros.activities.StartFollowingActivity;
 import saros.activities.StopActivity;
 import saros.activities.StopFollowingActivity;
@@ -133,6 +134,7 @@ public class ActivitiesExtension extends SarosSessionPacketExtension {
           NOPActivity.class,
           PermissionActivity.class,
           ProgressActivity.class,
+          ShareSelectionActivity.class,
           TargetedFileActivity.class,
           StartFollowingActivity.class,
           StopActivity.class,

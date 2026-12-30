@@ -47,8 +47,8 @@ export class SessionContactsProvider
     this.refresh();
   }
 
-  public setSession(session: SessionInfo | null): void {
-    this.session = session;
+  public setSession(session: SessionInfo | null | undefined): void {
+    this.session = session ?? null;
     this.refresh();
   }
 

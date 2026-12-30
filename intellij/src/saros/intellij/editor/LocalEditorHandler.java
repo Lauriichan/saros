@@ -10,6 +10,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import saros.filesystem.IFile;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.IResource;
 import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.filesystem.VirtualFileConverter;
 import saros.session.ISarosSession;
@@ -230,10 +231,34 @@ public class LocalEditorHandler {
 
     Set<IReferencePoint> sharedReferencePoints = sarosSession.getReferencePoints();
 
-    IFile file = (IFile) VirtualFileConverter.convertToResource(sharedReferencePoints, virtualFile);
+    IResource resource = VirtualFileConverter.convertToResource(sharedReferencePoints, virtualFile);
+    IFile file = resource instanceof IFile ? (IFile) resource : null;
 
     if (file != null && sarosSession.isShared(file)) {
       manager.generateEditorActivated(file);
+    } else {
+      manager.generateEditorActivated(null);
+    }
+  }
+
+  /**
+   * Resolves {@code virtualFile} to a shared {@link IFile} (or {@code null} when non-shared or
+   * {@code null}) and emits {@code EditorActivity(ACTIVATED, ...)} only if it changed.
+   */
+  public void activateEditorIfChanged(@Nullable VirtualFile virtualFile) {
+    if (virtualFile == null) {
+      manager.ensureLocallyActivated(null);
+      return;
+    }
+
+    Set<IReferencePoint> sharedReferencePoints = sarosSession.getReferencePoints();
+    IResource resource = VirtualFileConverter.convertToResource(sharedReferencePoints, virtualFile);
+    IFile file = resource instanceof IFile ? (IFile) resource : null;
+
+    if (file != null && sarosSession.isShared(file)) {
+      manager.ensureLocallyActivated(file);
+    } else {
+      manager.ensureLocallyActivated(null);
     }
   }
 

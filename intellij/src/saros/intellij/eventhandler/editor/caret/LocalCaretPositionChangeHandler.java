@@ -103,6 +103,9 @@ public class LocalCaretPositionChangeHandler implements IProjectEventHandler {
     assert enabled : "the selection changed listener was triggered while it was disabled";
 
     Editor editor = event.getEditor();
+    if (editor.getProject() != null && !project.equals(editor.getProject())) {
+      return;
+    }
 
     if (editorsWithSelection.contains(editor)) {
       return;
@@ -141,6 +144,9 @@ public class LocalCaretPositionChangeHandler implements IProjectEventHandler {
    */
   private void disableForEditorsWithSelection(@NotNull SelectionEvent selectionEvent) {
     Editor editor = selectionEvent.getEditor();
+    if (editor.getProject() != null && !project.equals(editor.getProject())) {
+      return;
+    }
     IFile file = editorManager.getFileForOpenEditor(editor.getDocument());
 
     if (file == null) {

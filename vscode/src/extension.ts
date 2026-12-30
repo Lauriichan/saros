@@ -7,6 +7,8 @@ import { AccountsPanel } from './ui/accountsPanel';
 import { ChatViewProvider } from './ui/chatViewProvider';
 import { ColorPickerPanel } from './ui/colorPickerPanel';
 import { IncomingResourcesPanel } from './ui/incomingResourcesPanel';
+import { PreSyncMergePanel } from './ui/preSyncMergePanel';
+import { PreSyncPanel } from './ui/preSyncPanel';
 import { SarosFileDecorationProvider } from './ui/sarosFileDecorationProvider';
 import { SarosTreeNode, SessionContactsProvider } from './ui/sessionContactsProvider';
 import { SharePickerPanel } from './ui/sharePickerPanel';
@@ -61,9 +63,54 @@ function detectProjectType(folderPath: string | undefined, declared?: ProjectTyp
 
 const SECRET_PREFIX = 'saros.account.password.';
 let activeCollabManager: CollabEditorManager | undefined;
+let activeClient: SarosLspClient | undefined;
+
+type ResourceArg = vscode.Uri | { resourceUri?: vscode.Uri; uri?: string; path?: string };
+
+function extractResourceUri(arg?: ResourceArg): vscode.Uri | undefined {
+  if (!arg) {
+    return undefined;
+  }
+  if (arg instanceof vscode.Uri) {
+    return arg;
+  }
+  const maybeUri = arg as vscode.Uri;
+  if (typeof maybeUri.scheme === 'string' && typeof maybeUri.fsPath === 'string') {
+    return maybeUri;
+  }
+  const obj = arg as { resourceUri?: vscode.Uri; uri?: string; path?: string };
+  if (obj.resourceUri) {
+    return obj.resourceUri;
+  }
+  if (typeof obj.uri === 'string' && obj.uri.length > 0) {
+    return vscode.Uri.parse(obj.uri);
+  }
+  if (typeof obj.path === 'string' && obj.path.length > 0) {
+    return vscode.Uri.file(obj.path);
+  }
+  return undefined;
+}
+
+function normalizePathForOverlap(p: string): string {
+  const norm = path.normalize(path.resolve(p));
+  return process.platform === 'win32' ? norm.toLowerCase() : norm;
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+  const na = normalizePathForOverlap(a);
+  const nb = normalizePathForOverlap(b);
+  if (na === nb) {
+    return true;
+  }
+  const sep = process.platform === 'win32' ? '\\' : '/';
+  const aPrefix = na.endsWith(sep) ? na : na + sep;
+  const bPrefix = nb.endsWith(sep) ? nb : nb + sep;
+  return na.startsWith(bPrefix) || nb.startsWith(aPrefix);
+}
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const client = new SarosLspClient(context.extensionPath);
+  activeClient = client;
   const treeProvider = new SessionContactsProvider(context.extensionUri);
   let refreshResourceStates = (): void => undefined;
   const fileDecorationProvider = new SarosFileDecorationProvider(() => refreshResourceStates());
@@ -75,8 +122,35 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   void vscode.commands.executeCommand('setContext', 'saros.connected', false);
   void vscode.commands.executeCommand('setContext', 'saros.inSession', false);
   void vscode.commands.executeCommand('setContext', 'saros.isHost', false);
+  void vscode.commands.executeCommand('setContext', 'saros.hasWriteAccess', false);
   void vscode.commands.executeCommand('setContext', 'saros.sharedResourcePaths', {});
   void vscode.commands.executeCommand('setContext', 'saros.excludedResourcePaths', {});
+  void vscode.commands.executeCommand('setContext', 'saros.unsharedProjectPaths', {});
+
+  const getUnsharedShareableProjects = (): ShareableProject[] => {
+    const session = treeProvider.getSession();
+    if (!session) {
+      return [];
+    }
+    const candidates = listShareableProjects(vscode.workspace.workspaceFolders ?? []);
+    return candidates.filter(
+      (proj) => !session.sharedFolders.some((sf) => pathsOverlap(proj.path, sf.path))
+    );
+  };
+
+  const updateUnsharedProjectPathsContext = (): void => {
+    const session = treeProvider.getSession();
+    if (!session) {
+      void vscode.commands.executeCommand('setContext', 'saros.unsharedProjectPaths', {});
+      return;
+    }
+    const unsharedPaths = getUnsharedShareableProjects().map((proj) => proj.path);
+    void vscode.commands.executeCommand(
+      'setContext',
+      'saros.unsharedProjectPaths',
+      SarosFileDecorationProvider.buildResourcePathContextMap(unsharedPaths)
+    );
+  };
 
   const applyResourceStates = (states: ResourceStatesEvent | null): void => {
     if (!states) {
@@ -98,6 +172,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   };
 
   refreshResourceStates = (): void => {
+    updateUnsharedProjectPathsContext();
     if (!client.isRunning() || !treeProvider.getSession()) {
       applyResourceStates(null);
       return;
@@ -445,6 +520,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   };
 
+  client.setOverwritePromptHandler(async (params) => {
+    const choice = await vscode.window.showWarningMessage(
+      'Saros: Overwrite Local File?',
+      {
+        modal: true,
+        detail: `${params.senderName} wants to add '${params.projectName}/${params.relativePath}' to the Saros session.\n\nThis file already exists locally with different content and will be overwritten.`,
+      },
+      'Ok',
+      'Ok & Backup'
+    );
+    return { action: choice === 'Ok' ? 'ok' : 'backup' };
+  });
+
   // Wire LSP notifications
   context.subscriptions.push(
     client.onConnectionStateChanged.event(async (e) => {
@@ -461,25 +549,31 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (e.state === 'CONNECTED') {
         const contacts = await client.listContacts().catch(() => []);
         treeProvider.setContacts(contacts);
-        const session = await client.getSession().catch(() => null);
+        const session = (await client.getSession().catch(() => null)) ?? null;
         prevSessionId = session?.id ?? null;
         prevHostRemoteCount = session
           ? session.participants.filter((p) => !p.isLocal).length
           : 0;
         treeProvider.setSession(session);
         fileDecorationProvider.updateSession(session);
-        collabManager.setSessionActive(session !== null);
+        collabManager.setSessionActive(Boolean(session));
         if (session) {
           collabManager.syncSessionFolders(session.sharedFolders.map((f) => f.path));
         }
         collabManager.setFollowTarget(session?.followTargetJid ?? null);
         updateFollowStatusBar(session);
-        chatProvider.setSessionActive(session !== null);
-        void vscode.commands.executeCommand('setContext', 'saros.inSession', session !== null);
+        chatProvider.setSessionActive(Boolean(session));
+        void vscode.commands.executeCommand('setContext', 'saros.inSession', Boolean(session));
         void vscode.commands.executeCommand('setContext', 'saros.isHost', Boolean(session?.isHost));
+        void vscode.commands.executeCommand(
+          'setContext',
+          'saros.hasWriteAccess',
+          Boolean(session?.hasWriteAccess)
+        );
         if (session) {
           refreshResourceStates();
         } else {
+          updateUnsharedProjectPathsContext();
           applyResourceStates(null);
         }
       } else if (e.state === 'NOT_CONNECTED') {
@@ -488,6 +582,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         treeProvider.setContacts([]);
         treeProvider.setSession(null);
         fileDecorationProvider.updateSession(null);
+        updateUnsharedProjectPathsContext();
         applyResourceStates(null);
         collabManager.setSessionActive(false);
         collabManager.setFollowTarget(null);
@@ -495,6 +590,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         chatProvider.setSessionActive(false);
         void vscode.commands.executeCommand('setContext', 'saros.inSession', false);
         void vscode.commands.executeCommand('setContext', 'saros.isHost', false);
+        void vscode.commands.executeCommand('setContext', 'saros.hasWriteAccess', false);
       } else if (e.state === 'ERROR' && e.error) {
         void vscode.window.showErrorMessage(`Saros connection error: ${e.error}`);
       }
@@ -597,33 +693,40 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       chatProvider.refreshAllTabs();
     }),
     client.onSessionChanged.event((e) => {
-      treeProvider.setSession(e.session);
-      fileDecorationProvider.updateSession(e.session);
-      collabManager.setSessionActive(e.session !== null);
-      if (e.session) {
-        collabManager.syncSessionFolders(e.session.sharedFolders.map((f) => f.path));
+      const session = e?.session ?? null;
+      treeProvider.setSession(session);
+      fileDecorationProvider.updateSession(session);
+      collabManager.setSessionActive(Boolean(session));
+      if (session) {
+        collabManager.syncSessionFolders(session.sharedFolders.map((f) => f.path));
       }
-      collabManager.setFollowTarget(e.session?.followTargetJid ?? null);
-      updateFollowStatusBar(e.session);
-      chatProvider.setSessionActive(e.session !== null);
-      void vscode.commands.executeCommand('setContext', 'saros.inSession', e.session !== null);
-      void vscode.commands.executeCommand('setContext', 'saros.isHost', Boolean(e.session?.isHost));
-      if (!e.session) {
+      collabManager.setFollowTarget(session?.followTargetJid ?? null);
+      updateFollowStatusBar(session);
+      chatProvider.setSessionActive(Boolean(session));
+      void vscode.commands.executeCommand('setContext', 'saros.inSession', Boolean(session));
+      void vscode.commands.executeCommand('setContext', 'saros.isHost', Boolean(session?.isHost));
+      void vscode.commands.executeCommand(
+        'setContext',
+        'saros.hasWriteAccess',
+        Boolean(session?.hasWriteAccess)
+      );
+      if (!session) {
         prevSessionId = null;
         prevHostRemoteCount = 0;
         promptedBuildTools.clear();
+        updateUnsharedProjectPathsContext();
         applyResourceStates(null);
       } else {
-        const remoteCount = e.session.participants.filter((p) => !p.isLocal).length;
+        const remoteCount = session.participants.filter((p) => !p.isLocal).length;
         const becameEmptyHosted =
-          prevSessionId === e.session.id &&
-          e.session.isHost &&
+          prevSessionId === session.id &&
+          session.isHost &&
           prevHostRemoteCount > 0 &&
           remoteCount === 0;
-        prevSessionId = e.session.id;
+        prevSessionId = session.id;
         prevHostRemoteCount = remoteCount;
 
-        for (const p of e.session.participants) {
+        for (const p of session.participants) {
           if (!p.isLocal) {
             const fullName = p.disambiguationSuffix
               ? `${p.displayName} ${p.disambiguationSuffix}`
@@ -631,7 +734,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
             collabManager.updateUserColor(p.jid, p.colorHex, fullName);
           }
         }
-        for (const folder of e.session.sharedFolders) {
+        for (const folder of session.sharedFolders) {
           suggestBuildToolExtension(folder.path, folder.projectType);
         }
         refreshResourceStates();
@@ -644,7 +747,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           if (mode === 'always') {
             void client.leaveSession().catch(() => undefined);
           } else if (mode === 'prompt' && !emptySessionPromptOpen) {
-            const sessionId = e.session.id;
+            const sessionId = session.id;
             emptySessionPromptOpen = true;
             void vscode.window
               .showInformationMessage(
@@ -668,6 +771,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         }
       }
       chatProvider.refreshAllTabs();
+    }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      updateUnsharedProjectPathsContext();
     }),
     client.onResourceStatesChanged.event((states) => {
       applyResourceStates(states);
@@ -714,6 +820,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         .catch(() => undefined);
     }),
     client.onRemoteEditorActivity.event((e) => {
+      if (e.action === 'DELETED' || e.action === 'FOLDER_DELETED' || e.action === 'EXCLUDED' || e.action === 'FOLDER_EXCLUDED') {
+        fileDecorationProvider.updateRemoteEditorActivity('', e.uri, e.action);
+        refreshResourceStates();
+        return;
+      }
+      if (e.action === 'INCLUDED' || e.action === 'FOLDER_INCLUDED') {
+        refreshResourceStates();
+        return;
+      }
       if (localJid && e.userJid.split('/')[0].toLowerCase() === localJid.split('/')[0].toLowerCase()) {
         return;
       }
@@ -791,6 +906,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           }
         }
       );
+    }),
+    client.onPreSyncPrompt.event((e) => {
+      PreSyncPanel.show(e, async (params) => {
+        const res = await client
+          .resolvePreSync(params)
+          .catch((err) => ({ ok: false, error: String(err) }));
+        if (!res.ok) {
+          void vscode.window.showErrorMessage(
+            `Pre-sync resolution failed: ${res.error ?? 'Unknown error'}`
+          );
+        } else if (params.action === 'CANCEL') {
+          showInfoToast(`Cancelled synchronizing projects from ${e.peerJid}.`);
+        }
+      });
+    }),
+    client.onPreSyncMergePrompt.event((e) => {
+      PreSyncMergePanel.show(e, (params) => client.preSyncMergeApply(params));
     }),
     client.onChatMessage.event((msg) => {
       chatProvider.appendMessage({
@@ -1244,31 +1376,36 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (selected.length === 1) {
         const proj = selected[0];
         const tree = await client.getShareTree(proj.path);
-        SharePickerPanel.show(proj.path, node.contact.bareJid, tree, async (excludedPaths) => {
-          let startedSessionHere = false;
-          try {
-            await client.setShareFilter(proj.path, excludedPaths);
-            if (!treeProvider.getSession()) {
-              await client.startSession(proj.name);
-              startedSessionHere = true;
-            }
-            await client.addFolder(proj.path, proj.name, excludedPaths);
-            const res = await client.invite([node.contact.bareJid], proj.path);
-            if (!res.ok) {
+        SharePickerPanel.show(
+          proj.path,
+          node.contact.bareJid,
+          tree,
+          async (excludedPaths, includedPaths) => {
+            let startedSessionHere = false;
+            try {
+              await client.setShareFilter(proj.path, excludedPaths, includedPaths, true);
+              if (!treeProvider.getSession()) {
+                await client.startSession(proj.name);
+                startedSessionHere = true;
+              }
+              await client.addFolder(proj.path, proj.name, excludedPaths, includedPaths, true);
+              const res = await client.invite([node.contact.bareJid], proj.path);
+              if (!res.ok) {
+                if (startedSessionHere) {
+                  await client.leaveSession().catch(() => undefined);
+                }
+                void vscode.window.showErrorMessage(`Invite failed: ${res.error ?? 'Unknown error'}`);
+              } else {
+                showInfoToast(`Invited ${node.contact.displayName} to ${proj.name}.`);
+              }
+            } catch (err) {
               if (startedSessionHere) {
                 await client.leaveSession().catch(() => undefined);
               }
-              void vscode.window.showErrorMessage(`Invite failed: ${res.error ?? 'Unknown error'}`);
-            } else {
-              showInfoToast(`Invited ${node.contact.displayName} to ${proj.name}.`);
+              void vscode.window.showErrorMessage(`Share failed: ${String(err)}`);
             }
-          } catch (err) {
-            if (startedSessionHere) {
-              await client.leaveSession().catch(() => undefined);
-            }
-            void vscode.window.showErrorMessage(`Share failed: ${String(err)}`);
           }
-        });
+        );
         return;
       }
 
@@ -1509,8 +1646,76 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         void vscode.window.showWarningMessage(`Could not open ${uri}`);
       }
     }),
-    vscode.commands.registerCommand('saros.includeResource', async (resourceUri?: vscode.Uri) => {
-      const target = resourceUri ?? vscode.window.activeTextEditor?.document.uri;
+    vscode.commands.registerCommand('saros.addProjectToSession', async (resourceArg?: ResourceArg) => {
+      if (!(await ensureStarted())) {
+        return;
+      }
+      const session = treeProvider.getSession();
+      if (!session) {
+        void vscode.window.showWarningMessage('Start a Saros session first.');
+        return;
+      }
+      let targetUri = extractResourceUri(resourceArg);
+      let folderPath: string | undefined;
+      if (targetUri && targetUri.scheme === 'file') {
+        folderPath = targetUri.fsPath;
+      } else {
+        const unshared = getUnsharedShareableProjects();
+        if (unshared.length === 0) {
+          void vscode.window.showInformationMessage('No unshared workspace projects available to add.');
+          return;
+        }
+        const picked = await vscode.window.showQuickPick(
+          unshared.map((proj) => ({
+            label: `${proj.isWorkspaceRoot ? '$(root-folder)' : '$(project)'} ${proj.name}`,
+            description: proj.path,
+            detail: proj.isWorkspaceRoot
+              ? 'Open workspace folder'
+              : proj.isStandaloneProject
+              ? 'Project inside workspace'
+              : 'Folder inside workspace',
+            proj,
+          })),
+          {
+            matchOnDescription: true,
+            title: 'Add Project to Session',
+            placeHolder: 'Select an unshared project to add to the current session',
+          }
+        );
+        if (!picked) {
+          return;
+        }
+        folderPath = picked.proj.path;
+      }
+      if (session.sharedFolders.some((sf) => pathsOverlap(folderPath!, sf.path))) {
+        void vscode.window.showWarningMessage(
+          `${path.basename(folderPath)} is already shared or overlaps a shared folder.`
+        );
+        return;
+      }
+      const tree = await client.getShareTree(folderPath);
+      const chosenFolder = folderPath;
+      SharePickerPanel.show(
+        chosenFolder,
+        '',
+        tree,
+        async (excludedPaths, includedPaths) => {
+          try {
+            const projName = path.basename(chosenFolder);
+            await client.setShareFilter(chosenFolder, excludedPaths, includedPaths, true);
+            await client.addFolder(chosenFolder, projName, excludedPaths, includedPaths, true);
+            refreshResourceStates();
+            showInfoToast(`Added ${projName} to the Saros session.`);
+          } catch (err) {
+            void vscode.window.showErrorMessage(`Could not add project to session: ${String(err)}`);
+          }
+        },
+        { mode: 'addToSession' }
+      );
+    }),
+    vscode.commands.registerCommand('saros.includeResource', async (resourceArg?: ResourceArg) => {
+      const target =
+        extractResourceUri(resourceArg) ?? vscode.window.activeTextEditor?.document.uri;
       if (!target || target.scheme !== 'file' || !(await ensureStarted())) {
         return;
       }
@@ -1525,8 +1730,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         showInfoToast(`Added ${path.basename(target.fsPath)} to Saros session.`);
       }
     }),
-    vscode.commands.registerCommand('saros.excludeResource', async (resourceUri?: vscode.Uri) => {
-      const target = resourceUri ?? vscode.window.activeTextEditor?.document.uri;
+    vscode.commands.registerCommand('saros.excludeResource', async (resourceArg?: ResourceArg) => {
+      const target =
+        extractResourceUri(resourceArg) ?? vscode.window.activeTextEditor?.document.uri;
       if (!target || target.scheme !== 'file' || !(await ensureStarted())) {
         return;
       }
@@ -1588,8 +1794,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
 }
 
-export function deactivate(): Promise<void> | undefined {
+export async function deactivate(): Promise<void> {
   const mgr = activeCollabManager;
+  const cli = activeClient;
   activeCollabManager = undefined;
-  return mgr?.restoreSelectionColorOnDeactivate();
+  activeClient = undefined;
+  await Promise.allSettled([mgr?.restoreSelectionColorOnDeactivate(), cli?.stop()]);
 }

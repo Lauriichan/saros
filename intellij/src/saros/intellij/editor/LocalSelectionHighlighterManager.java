@@ -12,7 +12,9 @@ import com.intellij.openapi.editor.colors.impl.AbstractColorsScheme;
 import com.intellij.openapi.editor.event.EditorFactoryEvent;
 import com.intellij.openapi.editor.event.EditorFactoryListener;
 import com.intellij.openapi.editor.ex.EditorEx;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.vfs.VirtualFile;
 import java.awt.Color;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,7 +23,13 @@ import java.util.List;
 import java.util.Set;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import saros.filesystem.IResource;
+import saros.intellij.IntellijApplicationLifecycle;
+import saros.intellij.SarosComponent;
 import saros.intellij.editor.colorstorage.ColorManager;
+import saros.intellij.filesystem.VirtualFileConverter;
+import saros.session.ISarosSession;
+import saros.session.ISarosSessionManager;
 
 /**
  * Applies the local user's Saros selection colors directly onto each managed {@link EditorEx}'s
@@ -86,6 +94,8 @@ public final class LocalSelectionHighlighterManager {
           public void editorCreated(@NotNull EditorFactoryEvent event) {
             if (ColorManager.isAlwaysUseSarosColorForSelections()) {
               updateEditor(event.getEditor(), null);
+            } else if (isSharedSessionEditor(event.getEditor())) {
+              registerSharedEditor(event.getEditor());
             }
           }
 
@@ -280,6 +290,30 @@ public final class LocalSelectionHighlighterManager {
       return bound;
     }
     return scheme;
+  }
+
+  private static boolean isSharedSessionEditor(@NotNull Editor editor) {
+    if (!SarosComponent.isInitialized() || editor.isDisposed()) {
+      return false;
+    }
+    try {
+      ISarosSessionManager sessionManager =
+          IntellijApplicationLifecycle.getInstance()
+              .getSarosContext()
+              .getComponent(ISarosSessionManager.class);
+      ISarosSession session = sessionManager != null ? sessionManager.getSession() : null;
+      if (session == null || session.getReferencePoints().isEmpty()) {
+        return false;
+      }
+      VirtualFile vf = FileDocumentManager.getInstance().getFile(editor.getDocument());
+      if (vf == null) {
+        return false;
+      }
+      IResource res = VirtualFileConverter.convertToResource(session.getReferencePoints(), vf);
+      return res != null && session.isShared(res);
+    } catch (RuntimeException ignored) {
+      return false;
+    }
   }
 
   private static void runOnEdt(@NotNull Runnable action) {

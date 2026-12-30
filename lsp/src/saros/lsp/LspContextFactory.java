@@ -25,7 +25,7 @@ import saros.synchronize.UISynchronizer;
  */
 public class LspContextFactory extends AbstractContextFactory {
 
-  public static final String SAROS_LSP_VERSION = "17.0.0";
+  public static final String SAROS_LSP_VERSION = "17.1.0";
 
   private final LspClientBridge clientBridge;
 

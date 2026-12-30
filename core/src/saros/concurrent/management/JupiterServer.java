@@ -1,14 +1,17 @@
 package saros.concurrent.management;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import saros.activities.ChecksumActivity;
 import saros.activities.JupiterActivity;
 import saros.concurrent.jupiter.TransformationException;
 import saros.concurrent.jupiter.internal.JupiterDocumentServer;
 import saros.filesystem.IFile;
+import saros.filesystem.IResource;
 import saros.session.ISarosSession;
 import saros.session.User;
 
@@ -36,6 +39,27 @@ public class JupiterServer {
 
   public synchronized void removeFile(final IFile file) {
     concurrentDocuments.remove(file);
+  }
+
+  /**
+   * Removes Jupiter server state for {@code resource} (either a single file or every file under a
+   * folder belonging to the same reference point).
+   */
+  public synchronized void removeResource(final IResource resource) {
+    if (resource == null) return;
+    if (resource.getType() == IResource.Type.FILE) {
+      concurrentDocuments.remove(resource);
+      return;
+    }
+    if (resource.getType() == IResource.Type.FOLDER) {
+      Path targetRel = resource.getReferencePointRelativePath().normalize();
+      concurrentDocuments
+          .keySet()
+          .removeIf(
+              file ->
+                  Objects.equals(file.getReferencePoint(), resource.getReferencePoint())
+                      && file.getReferencePointRelativePath().normalize().startsWith(targetRel));
+    }
   }
 
   public synchronized void addUser(final User user) {

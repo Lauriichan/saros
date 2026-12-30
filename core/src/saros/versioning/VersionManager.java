@@ -22,7 +22,7 @@ public class VersionManager {
 
   public static final String VERSION_KEY = "version";
   public static final String CORE_VERSION_KEY = "core_version";
-  public static final String CORE_VERSION = "17.0.0";
+  public static final String CORE_VERSION = "17.1.0";
 
   private static final long INFO_WAIT_TIMEOUT_MS = 3000L;
   private static final long INFO_WAIT_INTERVAL_MS = 100L;

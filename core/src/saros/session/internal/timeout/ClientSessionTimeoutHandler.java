@@ -3,13 +3,17 @@ package saros.session.internal.timeout;
 import java.io.IOException;
 import org.apache.log4j.Logger;
 import org.jivesoftware.smack.PacketListener;
+import org.jivesoftware.smack.filter.PacketTypeFilter;
 import org.jivesoftware.smack.packet.Packet;
+import org.jivesoftware.smack.packet.Presence;
 import saros.communication.extensions.PingExtension;
 import saros.communication.extensions.PongExtension;
 import saros.net.IReceiver;
 import saros.net.ITransmitter;
+import saros.net.xmpp.JID;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
+import saros.session.User;
 import saros.session.internal.ActivitySequencer;
 import saros.util.ThreadUtils;
 
@@ -24,6 +28,8 @@ public final class ClientSessionTimeoutHandler extends SessionTimeoutHandler {
 
   private long lastPingReceived;
 
+  private long hostOfflineDetectedAt;
+
   private Thread workerThread;
 
   private final PacketListener pingPacketListener =
@@ -33,8 +39,38 @@ public final class ClientSessionTimeoutHandler extends SessionTimeoutHandler {
         public void processPacket(Packet packet) {
           synchronized (ClientSessionTimeoutHandler.this) {
             lastPingReceived = System.currentTimeMillis();
+            hostOfflineDetectedAt = 0L;
             pingReceived = true;
             ClientSessionTimeoutHandler.this.notifyAll();
+          }
+        }
+      };
+
+  private final PacketListener presencePacketListener =
+      new PacketListener() {
+
+        @Override
+        public void processPacket(Packet packet) {
+          if (!(packet instanceof Presence)) return;
+          String fromRaw = packet.getFrom();
+          if (fromRaw == null || fromRaw.isEmpty()) return;
+
+          User host = session.getHost();
+          if (host == null) return;
+
+          JID from = new JID(fromRaw);
+          if (!from.strictlyEquals(host.getJID())) return;
+
+          Presence presence = (Presence) packet;
+          synchronized (ClientSessionTimeoutHandler.this) {
+            if (presence.getType() == Presence.Type.unavailable) {
+              if (hostOfflineDetectedAt == 0L) {
+                hostOfflineDetectedAt = System.currentTimeMillis();
+                ClientSessionTimeoutHandler.this.notifyAll();
+              }
+            } else if (presence.isAvailable()) {
+              hostOfflineDetectedAt = 0L;
+            }
           }
         }
       };
@@ -47,19 +83,32 @@ public final class ClientSessionTimeoutHandler extends SessionTimeoutHandler {
           while (true) {
 
             boolean abort = false;
+            String abortReason = null;
 
             synchronized (ClientSessionTimeoutHandler.this) {
               while (!pingReceived && !shutdown) {
+                long waitMs = pingPongUpdateDelay;
+                if (hostOfflineDetectedAt > 0L) {
+                  long elapsed = System.currentTimeMillis() - hostOfflineDetectedAt;
+                  if (elapsed >= presenceOfflineGraceMs) {
+                    abort = true;
+                    abortReason = "presence-offline";
+                    break;
+                  }
+                  waitMs = Math.min(pingPongUpdateDelay, Math.max(1L, presenceOfflineGraceMs - elapsed));
+                }
+
                 try {
-                  ClientSessionTimeoutHandler.this.wait(PING_PONG_UPDATE_DELAY);
+                  ClientSessionTimeoutHandler.this.wait(waitMs);
                 } catch (InterruptedException e) {
                   if (!shutdown) log.error("watchdog shutdown prematurely", e);
 
                   return;
                 }
 
-                if ((System.currentTimeMillis() - lastPingReceived) > PING_PONG_TIMEOUT) {
+                if ((System.currentTimeMillis() - lastPingReceived) > pingPongTimeout) {
                   abort = true;
+                  abortReason = "rx";
                   break;
                 }
               }
@@ -70,8 +119,13 @@ public final class ClientSessionTimeoutHandler extends SessionTimeoutHandler {
             }
 
             if (abort) {
-              log.error("no ping received, reached timeout = " + PING_PONG_TIMEOUT);
-              handleNetworkError(session.getHost().getJID(), "rx");
+              if ("presence-offline".equals(abortReason)) {
+                log.error(
+                    "host went offline, reached presence grace period = " + presenceOfflineGraceMs);
+              } else {
+                log.error("no ping received, reached timeout = " + pingPongTimeout);
+              }
+              handleNetworkError(session.getHost().getJID(), abortReason);
               return;
             }
 
@@ -97,6 +151,26 @@ public final class ClientSessionTimeoutHandler extends SessionTimeoutHandler {
     super(session, sessionManager, sequencer, transmitter, receiver);
   }
 
+  ClientSessionTimeoutHandler(
+      ISarosSession session,
+      ISarosSessionManager sessionManager,
+      ActivitySequencer sequencer,
+      ITransmitter transmitter,
+      IReceiver receiver,
+      long pingPongTimeout,
+      long pingPongUpdateDelay,
+      long presenceOfflineGraceMs) {
+    super(
+        session,
+        sessionManager,
+        sequencer,
+        transmitter,
+        receiver,
+        pingPongTimeout,
+        pingPongUpdateDelay,
+        presenceOfflineGraceMs);
+  }
+
   @Override
   public void start() {
 
@@ -105,10 +179,16 @@ public final class ClientSessionTimeoutHandler extends SessionTimeoutHandler {
 
     super.start();
 
-    lastPingReceived = System.currentTimeMillis();
+    synchronized (this) {
+      lastPingReceived = System.currentTimeMillis();
+      hostOfflineDetectedAt = 0L;
+      pingReceived = false;
+      shutdown = false;
+    }
 
     receiver.addPacketListener(
         pingPacketListener, PingExtension.PROVIDER.getPacketFilter(currentSessionID));
+    receiver.addPacketListener(presencePacketListener, new PacketTypeFilter(Presence.class));
 
     workerThread =
         ThreadUtils.runSafeAsync("client-network-watchdog", log, clientSessionTimeoutWatchdog);
@@ -119,11 +199,14 @@ public final class ClientSessionTimeoutHandler extends SessionTimeoutHandler {
     super.stop();
 
     receiver.removePacketListener(pingPacketListener);
+    receiver.removePacketListener(presencePacketListener);
 
     synchronized (this) {
       shutdown = true;
       notifyAll();
     }
+
+    if (workerThread == null) return;
 
     try {
       workerThread.join(TIMEOUT);

@@ -2,7 +2,7 @@ Manifest-Version: 1.0
 Bundle-ManifestVersion: 2
 Bundle-Name: Saros STF
 Bundle-SymbolicName: saros.stf;singleton:=true
-Bundle-Version: 17.0.0.DEVEL
+Bundle-Version: 17.1.0.DEVEL
 Bundle-Activator: saros.stf.Activator
 Bundle-Localization: plugin
 Bundle-RequiredExecutionEnvironment: JavaSE-1.8

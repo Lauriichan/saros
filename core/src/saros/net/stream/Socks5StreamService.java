@@ -345,17 +345,13 @@ public class Socks5StreamService implements IStreamService, BytestreamListener {
   }
 
   /**
-   * Accepts a Request and returns an established IByteStreamConnection.
+   * Accepts an incoming SOCKS5 bytestream request and returns an established {@link
+   * IByteStreamConnection}. Mirrors {@link #establishBinaryChannel(String, String)} for relay-only
+   * mode by using mediated XMPP server SOCKS5 sessions directly without reverse response connects
+   * or the bidirectional {@code 0x1A} probe byte.
    *
-   * <p>Immediately tries to establish a second session to the requesting peer but also accepts this
-   * request to achieve a direct connection although one peer might be behind a NAT.
-   *
-   * <p>A direct connection is used, the other discarded where the requesting session is preferred.
-   *
-   * <p>In case of unidirectional connections both sessions a wrapped into a bidirectional one.
-   *
-   * @param request
-   * @return established BinaryChannel
+   * @param request the incoming bytestream request
+   * @return established BinaryChannelConnection, or {@code null} if rejected
    * @throws XMPPException
    * @throws InterruptedException
    * @throws IOException
@@ -383,76 +379,23 @@ public class Socks5StreamService implements IStreamService, BytestreamListener {
 
     assert sessionID != null;
 
-    // start to establish response
-    Future<Socks5BytestreamSession> responseFuture =
-        futureToEstablishResponseSession(sessionID, peer);
+    Socks5BytestreamSession inSession = (Socks5BytestreamSession) request.accept();
+    configureSocks5Socket(inSession);
 
-    Socks5BytestreamSession inSession = null;
-
-    try {
-
-      inSession = (Socks5BytestreamSession) request.accept();
-
-      if (inSession.isDirect()) {
-        waitToCloseResponse(responseFuture);
-        configureSocks5Socket(inSession);
-
-        return new BinaryChannelConnection(
-            localAddress,
-            new JID(peer),
-            connectionIdentifier,
-            new XMPPByteStreamAdapter(inSession),
-            StreamMode.SOCKS5_DIRECT,
-            listener);
-      } else {
-        log.debug(prefix() + "incoming connection is mediated.");
-      }
-
-    } catch (Exception e) {
-      log.warn(
+    StreamMode mode =
+        inSession.isDirect() ? StreamMode.SOCKS5_DIRECT : StreamMode.SOCKS5_MEDIATED;
+    if (mode == StreamMode.SOCKS5_MEDIATED) {
+      log.debug(
           prefix()
-              + "Couldn't accept request but still trying to establish a response connection: "
-              + e.getMessage());
+              + "incoming connection is mediated via XMPP server SOCKS5 proxy, using it directly");
     }
-
-    Socks5BytestreamSession outSession = null;
-
-    try {
-
-      outSession = responseFuture.get();
-
-      if (outSession.isDirect()) {
-        log.debug(prefix() + "newly established session is direct! Discarding the other.");
-        closeQuietly(inSession);
-        configureSocks5Socket(outSession);
-
-        return new BinaryChannelConnection(
-            localAddress,
-            new JID(peer),
-            connectionIdentifier,
-            new XMPPByteStreamAdapter(outSession),
-            StreamMode.SOCKS5_DIRECT,
-            listener);
-      }
-
-    } catch (IOException e) {
-      log.error(prefix() + "Socket crashed while initiating sending session (for wrapping)", e);
-    } catch (ExecutionException e) {
-      log.error("An error occurred while establishing a response connection ", e.getCause());
-    }
-
-    if (inSession == null && outSession == null)
-      throw new IOException(prefix() + "Neither connection could be established. ");
-
-    BytestreamSession session =
-        testAndGetMediatedBidirectionalBytestream(inSession, outSession, true);
 
     return new BinaryChannelConnection(
         localAddress,
         new JID(peer),
         connectionIdentifier,
-        new XMPPByteStreamAdapter(session),
-        StreamMode.SOCKS5_MEDIATED,
+        new XMPPByteStreamAdapter(inSession),
+        mode,
         listener);
   }
 

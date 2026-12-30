@@ -8,6 +8,10 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadFactory;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 import org.apache.log4j.Logger;
@@ -22,6 +26,8 @@ import org.jivesoftware.smack.provider.ProviderManager;
 import org.xmlpull.mxp1.MXParser;
 import org.xmlpull.v1.XmlPullParser;
 import saros.annotations.Component;
+import saros.communication.extensions.PingExtension;
+import saros.communication.extensions.PongExtension;
 import saros.net.ConnectionState;
 import saros.net.DispatchThreadContext;
 import saros.net.IPacketInterceptor;
@@ -32,15 +38,21 @@ import saros.net.PacketCollector.CancelHook;
 import saros.net.stream.StreamMode;
 import saros.net.xmpp.IConnectionListener;
 import saros.net.xmpp.XMPPConnectionService;
+import saros.repackaged.picocontainer.Disposable;
+import saros.util.NamedThreadFactory;
+import saros.util.ThreadUtils;
 
 @Component(module = "net")
-public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver {
+public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver, Disposable {
 
   private static final Logger log = Logger.getLogger(XMPPReceiver.class);
 
   private static final int CHUNKSIZE = 16 * 1024;
 
   private final DispatchThreadContext dispatchThreadContext;
+
+  private final ExecutorService keepAliveExecutor =
+      Executors.newSingleThreadExecutor(createDaemonThreadFactory("KeepAliveDispatch", false));
 
   private final Map<PacketListener, PacketFilter> listeners =
       Collections.synchronizedMap(new HashMap<PacketListener, PacketFilter>());
@@ -52,6 +64,8 @@ public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver {
       new CopyOnWriteArrayList<>();
 
   private XmlPullParser parser;
+
+  private XmlPullParser keepAliveParser;
 
   private final PacketListener smackPacketListener =
       new PacketListener() {
@@ -87,6 +101,7 @@ public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver {
 
     this.dispatchThreadContext = dispatchThreadContext;
     this.parser = new MXParser();
+    this.keepAliveParser = new MXParser();
 
     connectionService.addListener(connectionListener);
     dataTransferManager.addConnectionListener(
@@ -132,14 +147,25 @@ public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver {
   }
 
   @Override
+  public void dispose() {
+    keepAliveExecutor.shutdownNow();
+  }
+
+  @Override
   public void processPacket(final Packet packet) {
-    dispatchThreadContext.executeAsDispatch(
+    Runnable dispatchTask =
         new Runnable() {
           @Override
           public void run() {
             forwardPacket(packet);
           }
-        });
+        };
+
+    if (isKeepAlivePacket(packet)) {
+      submitKeepAlive(dispatchTask);
+    } else {
+      dispatchThreadContext.executeAsDispatch(dispatchTask);
+    }
   }
 
   @Override
@@ -160,17 +186,64 @@ public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver {
 
   @Override
   public void receive(BinaryXMPPExtension extension) {
-    dispatchThreadContext.executeAsDispatch(
-        new Runnable() {
+    if (isKeepAliveBinary(extension)) {
+      submitKeepAlive(
+          new Runnable() {
+            @Override
+            public void run() {
+              Packet packet = convertBinaryXMPPExtension(extension, true);
 
-          @Override
-          public void run() {
+              if (packet != null) forwardPacket(packet);
+            }
+          });
+    } else {
+      dispatchThreadContext.executeAsDispatch(
+          new Runnable() {
 
-            Packet packet = convertBinaryXMPPExtension(extension);
+            @Override
+            public void run() {
 
-            if (packet != null) forwardPacket(packet);
-          }
-        });
+              Packet packet = convertBinaryXMPPExtension(extension, false);
+
+              if (packet != null) forwardPacket(packet);
+            }
+          });
+    }
+  }
+
+  private void submitKeepAlive(Runnable task) {
+    try {
+      keepAliveExecutor.submit(ThreadUtils.wrapSafe(log, task));
+    } catch (RejectedExecutionException e) {
+      log.debug("ignoring keep-alive dispatch after receiver shutdown");
+    }
+  }
+
+  private static boolean isKeepAliveBinary(BinaryXMPPExtension extension) {
+    if (extension == null) return false;
+    TransferDescription desc = extension.getTransferDescription();
+    return desc != null
+        && PingExtension.PROVIDER.getNamespace().equals(desc.getNamespace())
+        && (PingExtension.PROVIDER.getElementName().equals(desc.getElementName())
+            || PongExtension.PROVIDER.getElementName().equals(desc.getElementName()));
+  }
+
+  private static boolean isKeepAlivePacket(Packet packet) {
+    return packet != null
+        && (PingExtension.PROVIDER.getPacketFilter().accept(packet)
+            || PongExtension.PROVIDER.getPacketFilter().accept(packet));
+  }
+
+  private static ThreadFactory createDaemonThreadFactory(String name, boolean suffix) {
+    final NamedThreadFactory delegate = new NamedThreadFactory(name, suffix);
+    return new ThreadFactory() {
+      @Override
+      public Thread newThread(Runnable r) {
+        Thread thread = delegate.newThread(r);
+        thread.setDaemon(true);
+        return thread;
+      }
+    };
   }
 
   /**
@@ -198,10 +271,10 @@ public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver {
    * Deserializes the payload of an {@link BinaryXMPPExtension} back to its original {@link
    * PacketExtension} and returns a new packet containing the deserialized packet extension.
    *
-   * <p>This method is <b>not</b> thread safe and <b>must not</b> accessed by multiple threads
-   * concurrently.
+   * <p>Uses {@link #keepAliveParser} on the keep-alive executor thread and {@link #parser} on the
+   * dispatch thread so the two parsers are never accessed concurrently.
    */
-  private Packet convertBinaryXMPPExtension(BinaryXMPPExtension extension) {
+  private Packet convertBinaryXMPPExtension(BinaryXMPPExtension extension, boolean keepAlive) {
 
     boolean dispatchPacket = true;
 
@@ -263,20 +336,25 @@ public class XMPPReceiver implements IReceiver, IBinaryXMPPExtensionReceiver {
     }
 
     PacketExtension packetExtension = null;
+    XmlPullParser activeParser = keepAlive ? keepAliveParser : parser;
 
     try {
-      parser.setInput(new ByteArrayInputStream(extension.getPayload()), "UTF-8");
+      activeParser.setInput(new ByteArrayInputStream(extension.getPayload()), "UTF-8");
       /*
        * We have to skip the empty start tag because Smack expects a
        * parser that already has started parsing.
        */
-      parser.next();
-      packetExtension = provider.parseExtension(parser);
+      activeParser.next();
+      packetExtension = provider.parseExtension(activeParser);
     } catch (Exception e) {
       log.error("could not deserialize transfer object payload: " + e.getMessage(), e);
 
       // just to be safe
-      parser = new MXParser();
+      if (keepAlive) {
+        keepAliveParser = new MXParser();
+      } else {
+        parser = new MXParser();
+      }
       return null;
     }
 

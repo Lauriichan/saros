@@ -29,11 +29,19 @@ abstract class SessionTimeoutHandler implements Startable {
    * pong packet is received.
    */
   protected static final long PING_PONG_TIMEOUT =
-      Long.getLong("saros.session.timeout.PING_PONG_TIMEOUT", 60L * 1000L * 5L);
+      Long.getLong("saros.session.timeout.PING_PONG_TIMEOUT", 60_000L);
 
   /** Update interval for sending and / or checking the status of ping and pong packets. */
   protected static final long PING_PONG_UPDATE_DELAY =
-      Long.getLong("saros.session.timeout.PING_PONG_UPDATE_DELAY", 30000L);
+      Long.getLong("saros.session.timeout.PING_PONG_UPDATE_DELAY", 10_000L);
+
+  /**
+   * Grace period in milliseconds after receiving an {@code unavailable} presence from a peer's
+   * exact full JID before treating it as disconnected (allows brief reconnects or late pings/pongs
+   * to cancel the disconnect).
+   */
+  protected static final long PRESENCE_OFFLINE_GRACE_MS =
+      Long.getLong("saros.session.timeout.PRESENCE_OFFLINE_GRACE_MS", 2_000L);
 
   /** Current session the component is run with. */
   protected final ISarosSession session;
@@ -45,6 +53,10 @@ abstract class SessionTimeoutHandler implements Startable {
 
   /** Current id of the session. */
   protected final String currentSessionID;
+
+  protected final long pingPongTimeout;
+  protected final long pingPongUpdateDelay;
+  protected final long presenceOfflineGraceMs;
 
   private final ActivitySequencer sequencer;
 
@@ -62,12 +74,35 @@ abstract class SessionTimeoutHandler implements Startable {
       ActivitySequencer sequencer,
       ITransmitter transmitter,
       IReceiver receiver) {
+    this(
+        session,
+        sessionManager,
+        sequencer,
+        transmitter,
+        receiver,
+        PING_PONG_TIMEOUT,
+        PING_PONG_UPDATE_DELAY,
+        PRESENCE_OFFLINE_GRACE_MS);
+  }
+
+  protected SessionTimeoutHandler(
+      ISarosSession session,
+      ISarosSessionManager sessionManager,
+      ActivitySequencer sequencer,
+      ITransmitter transmitter,
+      IReceiver receiver,
+      long pingPongTimeout,
+      long pingPongUpdateDelay,
+      long presenceOfflineGraceMs) {
     this.session = session;
     this.sessionManager = sessionManager;
     this.sequencer = sequencer;
     this.transmitter = transmitter;
     this.receiver = receiver;
     this.currentSessionID = session.getID();
+    this.pingPongTimeout = pingPongTimeout;
+    this.pingPongUpdateDelay = pingPongUpdateDelay;
+    this.presenceOfflineGraceMs = presenceOfflineGraceMs;
   }
 
   @Override

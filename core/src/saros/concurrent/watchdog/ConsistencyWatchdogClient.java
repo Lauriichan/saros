@@ -1,8 +1,10 @@
 package saros.concurrent.watchdog;
 
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -15,9 +17,11 @@ import org.apache.log4j.Logger;
 import saros.activities.ChecksumActivity;
 import saros.activities.ChecksumErrorActivity;
 import saros.activities.FileActivity;
+import saros.activities.ShareSelectionActivity;
 import saros.annotations.Component;
 import saros.editor.IEditorManager;
 import saros.filesystem.IFile;
+import saros.filesystem.IResource;
 import saros.monitoring.IProgressMonitor;
 import saros.monitoring.NullProgressMonitor;
 import saros.monitoring.remote.RemoteProgressManager;
@@ -116,6 +120,13 @@ public class ConsistencyWatchdogClient extends AbstractActivityProducer implemen
             }
           }
         }
+
+        @Override
+        public void receive(ShareSelectionActivity activity) {
+          if (activity.getAction() == ShareSelectionActivity.Action.EXCLUDE) {
+            clearExcludedResource(activity.getResource());
+          }
+        }
       };
 
   @Override
@@ -143,6 +154,28 @@ public class ConsistencyWatchdogClient extends AbstractActivityProducer implemen
    */
   public Set<IFile> getFilesWithWrongChecksums() {
     return new HashSet<>(filesWithWrongChecksums);
+  }
+
+  /** Removes an excluded file or folder from tracked inconsistency entries. */
+  public void clearExcludedResource(IResource resource) {
+    if (resource == null) return;
+    boolean changed;
+    if (resource.getType() == IResource.Type.FILE) {
+      changed = filesWithWrongChecksums.remove(resource);
+    } else if (resource.getType() == IResource.Type.FOLDER) {
+      Path targetRel = resource.getReferencePointRelativePath().normalize();
+      changed =
+          filesWithWrongChecksums.removeIf(
+              file ->
+                  Objects.equals(file.getReferencePoint(), resource.getReferencePoint())
+                      && file.getReferencePointRelativePath().normalize().startsWith(targetRel));
+    } else {
+      return;
+    }
+
+    if (changed) {
+      inconsistencyToResolve.setValue(!filesWithWrongChecksums.isEmpty());
+    }
   }
 
   /**
@@ -319,6 +352,11 @@ public class ConsistencyWatchdogClient extends AbstractActivityProducer implemen
     final ISarosSession currentSession = session;
 
     if (currentSession == null) return;
+
+    if (!currentSession.isShared(checksumActivity.getResource())) {
+      clearExcludedResource(checksumActivity.getResource());
+      return;
+    }
 
     if (currentSession.hasWriteAccess()
         && !currentSession.getConcurrentDocumentClient().isCurrent(checksumActivity)) return;

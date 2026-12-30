@@ -1,5 +1,6 @@
 package saros.intellij.ui.menu;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -32,6 +33,15 @@ public class SarosResourceShareGroupTest {
     assertTrue(SarosResourceShareGroup.isAlreadyShared(session, sharedRoot));
     assertTrue(SarosResourceShareGroup.isAlreadyShared(session, nestedDir));
     assertFalse(SarosResourceShareGroup.isAlreadyShared(session, otherProjectRoot));
+  }
+
+  @Test
+  public void testAddReferencePointActionLabel() {
+    AddReferencePointToSessionAction action = new AddReferencePointToSessionAction();
+    assertEquals("Add Project to Session", action.getTemplatePresentation().getText());
+    assertEquals(
+        "Add this project/directory to the currently running Saros session",
+        action.getTemplatePresentation().getDescription());
   }
 
   private static VirtualFile mockDir(String path) {

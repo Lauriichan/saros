@@ -525,7 +525,7 @@
       <command
             categoryId="org.eclipse.ui.category.project"
             id="saros.ui.commands.SessionAddSelectedResources"
-            name="Add to Saros Session">
+            name="Add Project to Session">
       </command>
       <command
             categoryId="org.eclipse.ui.category.project"
@@ -647,7 +647,7 @@
                      definitionId="saros.ui.definitions.isSarosSessionRunning">
                </reference>
                <reference
-                     definitionId="saros.ui.definitions.resourcesSelected">
+                     definitionId="saros.ui.definitions.projectsSelected">
                </reference>
                <not>
                   <reference
@@ -706,6 +706,9 @@
                      definitionId="saros.ui.definitions.isSarosSessionRunning">
                </reference>
                <reference
+                     definitionId="saros.ui.definitions.hasWriteAccess">
+               </reference>
+               <reference
                      definitionId="saros.ui.definitions.resourcesSelected">
                </reference>
                <reference
@@ -739,6 +742,9 @@
             <and>
                <reference
                      definitionId="saros.ui.definitions.isSarosSessionRunning">
+               </reference>
+               <reference
+                     definitionId="saros.ui.definitions.hasWriteAccess">
                </reference>
                <reference
                      definitionId="saros.ui.definitions.resourcesSelected">
@@ -1064,7 +1070,9 @@
                   commandId="saros.ui.commands.SessionAddSelectedResources"
                   disabledIcon="icons/dlcl16/session_add_reference_points_tsk.png"
                   icon="icons/elcl16/session_add_reference_points_tsk.png"
-                  style="push">
+                  label="Add Project to Session"
+                  style="push"
+                  tooltip="Add Selected Project(s) to the Running Saros Session">
                <visibleWhen
                      checkEnabled="false">
                   <and>
@@ -1075,8 +1083,13 @@
                            definitionId="saros.ui.definitions.isSarosSessionRunning">
                      </reference>
                      <reference
-                           definitionId="saros.ui.definitions.resourcesSelected">
+                           definitionId="saros.ui.definitions.projectsSelected">
                      </reference>
+                     <not>
+                        <reference
+                              definitionId="saros.ui.definitions.resourcesSelectedInSarosSession">
+                        </reference>
+                     </not>
                   </and>
                </visibleWhen>
             </command>

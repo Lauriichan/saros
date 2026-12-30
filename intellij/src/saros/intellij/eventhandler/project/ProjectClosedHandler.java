@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jetbrains.annotations.NotNull;
 import saros.filesystem.IReferencePoint;
+import saros.intellij.context.SharedIDEContext;
 import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.repackaged.picocontainer.Disposable;
 import saros.session.ISarosSession;
@@ -57,6 +58,8 @@ public class ProjectClosedHandler implements Disposable {
         @Override
         public void projectClosing(@NotNull Project project) {
           boolean closedProjectContainedSharedResources = false;
+          boolean hadTransitioningOrRebound = false;
+          SharedIDEContext ideContext = sarosSession.getComponent(SharedIDEContext.class);
 
           for (IReferencePoint referencePoint : sarosSession.getReferencePoints()) {
             IntellijReferencePoint intellijReferencePoint = (IntellijReferencePoint) referencePoint;
@@ -76,17 +79,26 @@ public class ProjectClosedHandler implements Disposable {
               continue;
             }
             if (isTransitioning(refPath)) {
+              hadTransitioningOrRebound = true;
               continue;
             }
 
             Project replacement = findOtherProjectContaining(project, refPath);
             if (replacement != null) {
               intellijReferencePoint.rebindProject(replacement);
+              if (ideContext != null) {
+                ideContext.rebindProject(replacement);
+              }
+              hadTransitioningOrRebound = true;
               continue;
             }
 
             sarosSession.setActivityExecution(intellijReferencePoint, false);
             closedProjectContainedSharedResources = true;
+          }
+
+          if (hadTransitioningOrRebound && ideContext != null) {
+            ideContext.detachProject(project);
           }
 
           if (!closedProjectContainedSharedResources) {

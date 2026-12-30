@@ -1,8 +1,13 @@
 package saros.intellij.context;
 
 import com.intellij.openapi.project.Project;
+import java.util.EnumMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.apache.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import saros.intellij.eventhandler.ApplicationEventHandlers;
 import saros.intellij.eventhandler.ApplicationEventHandlersFactory;
 import saros.intellij.eventhandler.IApplicationEventHandler.ApplicationEventHandlerType;
@@ -13,47 +18,119 @@ import saros.intellij.eventhandler.ProjectEventHandlersFactory;
 import saros.repackaged.picocontainer.Disposable;
 
 /**
- * Singleton class representing the shared IDE context. It contains the session components dependent
- * on IDE specific resources. This mainly consist of the shared project references and the
- * application- and project level IDE event handlers.
- *
- * <p>The IDE event handlers are started when the shared project object is available. This can
- * either happen when the context is initialized if the shared project was set through {@link
- * #preregisterProject(Project)} or when the project is set at runtime through {@link
- * #setProject(Project)}.
+ * Singleton class representing the shared IDE context for a session. Tracks the primary project,
+ * application-level event handlers, and per-project event handlers across multi-window sessions
+ * and {@code This window} project rebinds.
  */
 public class SharedIDEContext implements Disposable {
   private static final Logger log = Logger.getLogger(SharedIDEContext.class);
 
   private static Project preregisteredProject;
 
-  private final ApplicationEventHandlersFactory applicationEventHandlersFactory;
-  private final ProjectEventHandlersFactory projectEventHandlersFactory;
+  interface AppHandlersHandle {
+    void start();
 
-  private Project project;
-  private ApplicationEventHandlers applicationEventHandlers;
-  private ProjectEventHandlers projectEventHandlers;
+    void stop();
+
+    void setHandlersEnabled(@NotNull ApplicationEventHandlerType type, boolean enabled);
+
+    void updateProject(@NotNull Project newProject);
+  }
+
+  interface ProjectHandlersHandle {
+    void start();
+
+    void stop();
+
+    void setHandlersEnabled(@NotNull ProjectEventHandlerType type, boolean enabled);
+  }
+
+  interface AppHandlersCreator {
+    @NotNull
+    AppHandlersHandle create(@NotNull Project project);
+  }
+
+  interface ProjectHandlersCreator {
+    @NotNull
+    ProjectHandlersHandle create(@NotNull Project project);
+  }
+
+  private final AppHandlersCreator appHandlersCreator;
+  private final ProjectHandlersCreator projectHandlersCreator;
+
+  private final Map<Project, ProjectHandlersHandle> projectEventHandlersByProject =
+      new LinkedHashMap<>();
+  private final Map<ProjectEventHandlerType, Boolean> desiredProjectHandlerState =
+      new EnumMap<>(ProjectEventHandlerType.class);
+
+  private volatile Project project;
+  private AppHandlersHandle applicationEventHandlers;
 
   public SharedIDEContext(
       ApplicationEventHandlersFactory applicationEventHandlersFactory,
       ProjectEventHandlersFactory projectEventHandlersFactory) {
+    this(
+        p -> wrapAppHandlers(applicationEventHandlersFactory.createApplicationEventHandler(p)),
+        p -> wrapProjectHandlers(projectEventHandlersFactory.createProjectEventHandlers(p)));
+  }
 
-    this.applicationEventHandlersFactory = applicationEventHandlersFactory;
-    this.projectEventHandlersFactory = projectEventHandlersFactory;
+  SharedIDEContext(
+      @NotNull AppHandlersCreator appHandlersCreator,
+      @NotNull ProjectHandlersCreator projectHandlersCreator) {
+    this.appHandlersCreator = appHandlersCreator;
+    this.projectHandlersCreator = projectHandlersCreator;
 
     if (preregisteredProject != null) {
       startProjectComponents(preregisteredProject);
     }
   }
 
+  private static AppHandlersHandle wrapAppHandlers(@NotNull ApplicationEventHandlers delegate) {
+    return new AppHandlersHandle() {
+      @Override
+      public void start() {
+        delegate.start();
+      }
+
+      @Override
+      public void stop() {
+        delegate.stop();
+      }
+
+      @Override
+      public void setHandlersEnabled(@NotNull ApplicationEventHandlerType type, boolean enabled) {
+        delegate.setHandlersEnabled(type, enabled);
+      }
+
+      @Override
+      public void updateProject(@NotNull Project newProject) {
+        delegate.updateProject(newProject);
+      }
+    };
+  }
+
+  private static ProjectHandlersHandle wrapProjectHandlers(@NotNull ProjectEventHandlers delegate) {
+    return new ProjectHandlersHandle() {
+      @Override
+      public void start() {
+        delegate.start();
+      }
+
+      @Override
+      public void stop() {
+        delegate.stop();
+      }
+
+      @Override
+      public void setHandlersEnabled(@NotNull ProjectEventHandlerType type, boolean enabled) {
+        delegate.setHandlersEnabled(type, enabled);
+      }
+    };
+  }
+
   /**
    * Pre-registers a project object that will be used to initialize the context once it is
    * instantiated.
-   *
-   * <p>This method should be used to set the shared project object when it is known before the
-   * session context is created, i.e. on the host side of the negotiation.
-   *
-   * @param newPreregisteredProject the shared project
    */
   public static void preregisterProject(@NotNull Project newPreregisteredProject) {
     if (preregisteredProject != null) {
@@ -73,66 +150,119 @@ public class SharedIDEContext implements Disposable {
   }
 
   /**
-   * Sets the held project object and initializes and starts the application- and project-level
-   * event handlers.
-   *
-   * <p>This method should be used to set the shared project object when it is only known after the
-   * session context was created, i.e. on the client of the negotiation.
-   *
-   * @param newProject the shared project
-   * @throws IllegalStateException if the context already has a project object
+   * Sets the primary project (or attaches an additional project idempotently if already
+   * initialized).
    */
-  public void setProject(@NotNull Project newProject) {
-    if (project != null) {
-      throw new IllegalStateException(
-          "Overwriting existing session project! old session project: "
-              + project
-              + ", new session project: "
-              + newProject);
+  public synchronized void setProject(@NotNull Project newProject) {
+    if (project == null) {
+      startProjectComponents(newProject);
+    } else {
+      attachProject(newProject);
+    }
+  }
+
+  /** Attaches project-level handlers for {@code newProject} in multi-window sessions. */
+  public synchronized void attachProject(@NotNull Project newProject) {
+    if (newProject.isDisposed()) {
+      return;
     }
 
-    startProjectComponents(newProject);
+    pruneDisposedProjectsLocked();
+
+    if (applicationEventHandlers == null) {
+      ensureApplicationHandlersLocked(newProject);
+    }
+
+    if (this.project == null || this.project.isDisposed()) {
+      this.project = newProject;
+      applicationEventHandlers.updateProject(newProject);
+    }
+
+    if (!projectEventHandlersByProject.containsKey(newProject)) {
+      ProjectHandlersHandle created = projectHandlersCreator.create(newProject);
+      created.start();
+      for (Map.Entry<ProjectEventHandlerType, Boolean> entry :
+          desiredProjectHandlerState.entrySet()) {
+        if (Boolean.FALSE.equals(entry.getValue())) {
+          created.setHandlersEnabled(entry.getKey(), false);
+        }
+      }
+      projectEventHandlersByProject.put(newProject, created);
+    }
   }
 
-  /**
-   * Sets the held project object and initializes and starts the application- and project-level
-   * event handlers.
-   *
-   * @param project the shared project
-   */
-  private void startProjectComponents(@NotNull Project project) {
-    this.project = project;
+  /** Rebinds the session's primary project and application handlers to {@code newProject}. */
+  public synchronized void rebindProject(@NotNull Project newProject) {
+    if (newProject.isDisposed()) {
+      return;
+    }
 
-    startApplicationListeners(project);
-    startProjectListeners(project);
+    pruneDisposedProjectsLocked();
+    this.project = newProject;
+    ensureApplicationHandlersLocked(newProject);
+    attachProject(newProject);
   }
 
-  /**
-   * Starts all application-level event handlers.
-   *
-   * @param project the shared project
-   */
-  // TODO make this project independent and call it in constructor
-  private void startApplicationListeners(@NotNull Project project) {
-    assert applicationEventHandlers == null : "application level handlers already initialized";
+  /** Detaches and stops handlers for {@code closingProject}, promoting any remaining live window. */
+  public synchronized void detachProject(@NotNull Project closingProject) {
+    ProjectHandlersHandle removed = projectEventHandlersByProject.remove(closingProject);
+    safeStop(removed);
+    pruneDisposedProjectsLocked();
 
-    applicationEventHandlers =
-        applicationEventHandlersFactory.createApplicationEventHandler(project);
-
-    applicationEventHandlers.start();
+    if (closingProject.equals(this.project)) {
+      Project replacement = null;
+      for (Project candidate : projectEventHandlersByProject.keySet()) {
+        if (!candidate.isDisposed()) {
+          replacement = candidate;
+          break;
+        }
+      }
+      this.project = replacement;
+      if (replacement != null && applicationEventHandlers != null) {
+        applicationEventHandlers.updateProject(replacement);
+      }
+    }
   }
 
-  /**
-   * Starts all project-level event handlers for the given project.
-   *
-   * @param project the shared project to initialize the event handlers for
-   */
-  private void startProjectListeners(@NotNull Project project) {
-    assert projectEventHandlers == null : "project level handlers already initialized";
+  private void startProjectComponents(@NotNull Project initialProject) {
+    if (initialProject.isDisposed()) {
+      return;
+    }
+    this.project = initialProject;
+    ensureApplicationHandlersLocked(initialProject);
+    attachProject(initialProject);
+  }
 
-    projectEventHandlers = projectEventHandlersFactory.createProjectEventHandlers(project);
+  private void ensureApplicationHandlersLocked(@NotNull Project targetProject) {
+    if (applicationEventHandlers == null) {
+      applicationEventHandlers = appHandlersCreator.create(targetProject);
+      applicationEventHandlers.start();
+    } else {
+      applicationEventHandlers.updateProject(targetProject);
+    }
+  }
 
-    projectEventHandlers.start();
+  private void pruneDisposedProjectsLocked() {
+    for (Iterator<Map.Entry<Project, ProjectHandlersHandle>> it =
+            projectEventHandlersByProject.entrySet().iterator();
+        it.hasNext(); ) {
+      Map.Entry<Project, ProjectHandlersHandle> entry = it.next();
+      if (entry.getKey().isDisposed()) {
+        safeStop(entry.getValue());
+        it.remove();
+      }
+    }
+  }
+
+  private static void safeStop(@Nullable ProjectHandlersHandle handlers) {
+    if (handlers == null) {
+      return;
+    }
+    try {
+      handlers.stop();
+    } catch (RuntimeException e) {
+      log.debug("Stopping project event handlers failed", e);
+    }
   }
 
   /**
@@ -144,91 +274,62 @@ public class SharedIDEContext implements Disposable {
    * @see IEventHandler#dispose()
    */
   @Override
-  public void dispose() {
+  public synchronized void dispose() {
     if (applicationEventHandlers != null) {
-      applicationEventHandlers.stop();
+      try {
+        applicationEventHandlers.stop();
+      } catch (RuntimeException e) {
+        log.debug("Stopping application event handlers failed", e);
+      }
+      applicationEventHandlers = null;
     }
 
-    if (projectEventHandlers != null) {
-      projectEventHandlers.stop();
+    for (ProjectHandlersHandle handlers : projectEventHandlersByProject.values()) {
+      safeStop(handlers);
     }
-
+    projectEventHandlersByProject.clear();
+    desiredProjectHandlerState.clear();
+    project = null;
     preregisteredProject = null;
   }
 
-  /**
-   * Returns the project object for the current session.
-   *
-   * @return the project object for the current session
-   * @throws IllegalStateException if this is called before the context was completely initialized
-   */
-  // TODO improve behavior before initialization
+  /** Returns the primary project object for the current session. */
   @NotNull
   public Project getProject() {
-    if (project == null) {
+    Project current = project;
+    if (current == null) {
       throw new IllegalStateException("Called the context before it was completely initialized.");
     }
-
-    return project;
+    return current;
   }
 
-  /**
-   * Returns whether the context is completely initialized.
-   *
-   * @return whether the context is completely initialized
-   */
+  /** Returns whether the context is completely initialized. */
   public boolean isInitialized() {
     return project != null;
   }
 
-  /**
-   * Enables or disables the application-level handlers of the given type.
-   *
-   * @param type the type of the handlers to enable/disable
-   * @param enabled the new state of the event handlers
-   * @throws IllegalStateException if this is called before the context was completely initialized
-   * @see ApplicationEventHandlers#setHandlersEnabled(ApplicationEventHandlerType, boolean)
-   */
-  public void setApplicationEventHandlersEnabled(
+  /** Enables or disables the application-level handlers of the given type. */
+  public synchronized void setApplicationEventHandlersEnabled(
       @NotNull ApplicationEventHandlerType type, boolean enabled) {
-
     if (applicationEventHandlers == null) {
       throw new IllegalStateException("Called the context before it was completely initialized.");
     }
-
     applicationEventHandlers.setHandlersEnabled(type, enabled);
   }
 
-  /**
-   * Enables or disables the project-level event handlers of the given type.
-   *
-   * @param type the type of the event handlers to enable/disable
-   * @param enabled the new state of the event handlers
-   * @throws IllegalStateException if this is called before the context was completely initialized
-   * @see ProjectEventHandlers#setHandlersEnabled(ProjectEventHandlerType, boolean)
-   */
-  public void setProjectEventHandlersEnabled(
+  /** Enables or disables the project-level event handlers of the given type on all live windows. */
+  public synchronized void setProjectEventHandlersEnabled(
       @NotNull ProjectEventHandlerType type, boolean enabled) {
-    if (projectEventHandlers == null) {
-      throw new IllegalStateException("Called the context before it was completely initialized.");
+    desiredProjectHandlerState.put(type, enabled);
+    pruneDisposedProjectsLocked();
+    for (ProjectHandlersHandle handlers : projectEventHandlersByProject.values()) {
+      handlers.setHandlersEnabled(type, enabled);
     }
-
-    projectEventHandlers.setHandlersEnabled(type, enabled);
   }
 
-  /**
-   * Returns whether the project-level event handlers of the given type are enabled.
-   *
-   * @param type the type of the event handlers to enable/disable
-   * @return whether the project-level event handlers of the given type are enabled
-   * @throws IllegalStateException if this is called before the context was completely initialized
-   * @see ProjectEventHandlers#areHandlersEnabled(ProjectEventHandlerType)
-   */
-  public boolean areProjectEventHandlersEnabled(@NotNull ProjectEventHandlerType type) {
-    if (projectEventHandlers == null) {
-      throw new IllegalStateException("Called the context before it was completely initialized.");
-    }
-
-    return projectEventHandlers.areHandlersEnabled(type);
+  /** Returns whether the project-level event handlers of the given type are desired enabled. */
+  public synchronized boolean areProjectEventHandlersEnabled(
+      @NotNull ProjectEventHandlerType type) {
+    return desiredProjectHandlerState.getOrDefault(type, true);
   }
 }

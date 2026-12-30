@@ -38,6 +38,8 @@ import saros.lsp.protocol.SarosProtocol.InviteParams;
 import saros.lsp.protocol.SarosProtocol.JumpToUserResponse;
 import saros.lsp.protocol.SarosProtocol.NegotiationIdParams;
 import saros.lsp.protocol.SarosProtocol.OkResponse;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergeApplyParams;
+import saros.lsp.protocol.SarosProtocol.PreSyncResolveParams;
 import saros.lsp.protocol.SarosProtocol.PreferencesInfo;
 import saros.lsp.protocol.SarosProtocol.ResourceStatesResponse;
 import saros.lsp.protocol.SarosProtocol.RespondFileTransferParams;
@@ -177,6 +179,12 @@ public interface ISarosLanguageServer extends LanguageServer {
 
   @JsonRequest("saros/session/declineResources")
   CompletableFuture<OkResponse> declineResources(NegotiationIdParams params);
+
+  @JsonRequest("saros/session/preSyncResolve")
+  CompletableFuture<OkResponse> preSyncResolve(PreSyncResolveParams params);
+
+  @JsonRequest("saros/session/preSyncMergeApply")
+  CompletableFuture<OkResponse> preSyncMergeApply(PreSyncMergeApplyParams params);
 
   @JsonRequest("saros/session/includeResource")
   CompletableFuture<OkResponse> includeResource(EditorUriParams params);

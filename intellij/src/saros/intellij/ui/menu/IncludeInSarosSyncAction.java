@@ -2,13 +2,20 @@ package saros.intellij.ui.menu;
 
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.projectView.ProjectView;
+import com.intellij.ide.projectView.ProjectViewNode;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.CommonDataKeys;
+import com.intellij.openapi.actionSystem.PlatformCoreDataKeys;
+import com.intellij.openapi.actionSystem.Presentation;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.psi.PsiElement;
+import com.intellij.psi.PsiFile;
+import com.intellij.psi.util.PsiUtilCore;
 import com.intellij.util.ui.UIUtil;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -27,6 +34,7 @@ import saros.intellij.filesystem.VirtualFileConverter;
 import saros.intellij.ui.util.NotificationPanel;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
+import saros.session.ShareSelectionManager;
 
 /**
  * Project View context action to dynamically include an excluded/unsynchronized file or folder
@@ -48,24 +56,46 @@ public class IncludeInSarosSyncAction extends AnAction {
 
   @Override
   public void update(@NotNull AnActionEvent e) {
-    SharedTarget target = resolveSharedTarget(e);
+    applyPresentation(e.getPresentation(), resolveSharedTarget(e), true);
+  }
+
+  static void applyPresentation(
+      @NotNull Presentation presentation, @Nullable SharedTarget target, boolean isInclude) {
     boolean visible = target != null && !ShareSelectionFilter.isConfigFile(target.relativePath);
-    e.getPresentation().setVisible(visible);
-    e.getPresentation().setEnabled(visible && target.resource.isIgnored());
+    presentation.setVisible(visible);
+    if (!visible) {
+      presentation.setEnabled(false);
+      return;
+    }
+    boolean ignored = target.resource.isIgnored();
+    presentation.setEnabled(target.session.hasWriteAccess() && (isInclude ? ignored : !ignored));
   }
 
   @Override
   public void actionPerformed(@NotNull AnActionEvent e) {
     SharedTarget target = resolveSharedTarget(e);
-    if (target == null) {
+    if (target == null || !target.session.hasWriteAccess()) {
       return;
     }
     Project project = e.getProject();
     ApplicationManager.getApplication()
         .executeOnPooledThread(
             () -> {
-              ShareSelectionRegistry.includeResource(
-                  target.referencePoint, target.rootPath, target.relativePath);
+              if (!target.session.hasWriteAccess()) {
+                return;
+              }
+              ShareSelectionManager ssm =
+                  target.session.getComponent(ShareSelectionManager.class);
+              boolean included =
+                  ssm != null
+                      ? ssm.includeResource(
+                          target.referencePoint, target.rootPath, target.resource)
+                      : (ShareSelectionRegistry.includeResource(
+                              target.referencePoint, target.rootPath, target.relativePath)
+                          != null);
+              if (!included) {
+                return;
+              }
               LocalFilesystemModificationHandler.syncIncludedResource(
                   target.session, target.referencePoint, target.virtualFile);
               refreshProjectView(project);
@@ -100,11 +130,39 @@ public class IncludeInSarosSyncAction extends AnAction {
   }
 
   @Nullable
+  static VirtualFile resolveVirtualFile(@NotNull AnActionEvent e) {
+    VirtualFile vf = e.getData(CommonDataKeys.VIRTUAL_FILE);
+    if (vf != null) {
+      return vf;
+    }
+    VirtualFile[] array = e.getData(CommonDataKeys.VIRTUAL_FILE_ARRAY);
+    if (array != null && array.length == 1 && array[0] != null) {
+      return array[0];
+    }
+    PsiFile psiFile = e.getData(CommonDataKeys.PSI_FILE);
+    if (psiFile != null && psiFile.getVirtualFile() != null) {
+      return psiFile.getVirtualFile();
+    }
+    PsiElement psiElement = e.getData(CommonDataKeys.PSI_ELEMENT);
+    if (psiElement != null) {
+      VirtualFile fromPsi = PsiUtilCore.getVirtualFile(psiElement);
+      if (fromPsi != null) {
+        return fromPsi;
+      }
+    }
+    Object selectedItem = e.getData(PlatformCoreDataKeys.SELECTED_ITEM);
+    if (selectedItem instanceof ProjectViewNode<?>) {
+      return ((ProjectViewNode<?>) selectedItem).getVirtualFile();
+    }
+    return null;
+  }
+
+  @Nullable
   static SharedTarget resolveSharedTarget(@NotNull AnActionEvent e) {
     if (!SarosComponent.isInitialized()) {
       return null;
     }
-    VirtualFile vf = e.getData(CommonDataKeys.VIRTUAL_FILE);
+    VirtualFile vf = resolveVirtualFile(e);
     if (vf == null) {
       return null;
     }
@@ -123,11 +181,16 @@ public class IncludeInSarosSyncAction extends AnAction {
       return null;
     }
 
+    return resolveSharedTarget(session, vf);
+  }
+
+  @Nullable
+  static SharedTarget resolveSharedTarget(@NotNull ISarosSession session, @NotNull VirtualFile vf) {
     Path candidatePath;
     try {
       candidatePath = Paths.get(vf.getPath()).normalize();
     } catch (InvalidPathException ignored) {
-      return null;
+      candidatePath = null;
     }
     for (IReferencePoint rp : session.getReferencePoints()) {
       if (!(rp instanceof IntellijReferencePoint)) {
@@ -144,14 +207,31 @@ public class IncludeInSarosSyncAction extends AnAction {
       } catch (InvalidPathException ignored) {
         continue;
       }
-      if (!candidatePath.startsWith(rootPath) || candidatePath.equals(rootPath)) {
+      boolean hasFileSystems = rootVf.getFileSystem() != null && vf.getFileSystem() != null;
+      boolean strictDescendant =
+          (hasFileSystems && VfsUtilCore.isAncestor(rootVf, vf, true))
+              || (candidatePath != null
+                  && candidatePath.startsWith(rootPath)
+                  && !candidatePath.equals(rootPath));
+      if (!strictDescendant) {
+        continue;
+      }
+      String vfsRelative = hasFileSystems ? VfsUtilCore.getRelativePath(vf, rootVf) : null;
+      Path relativePath;
+      if (vfsRelative != null && !vfsRelative.isEmpty()) {
+        relativePath = Paths.get(vfsRelative);
+      } else if (candidatePath != null && candidatePath.startsWith(rootPath)) {
+        relativePath = rootPath.relativize(candidatePath);
+      } else {
+        continue;
+      }
+      if (relativePath.getNameCount() == 0 || relativePath.toString().isEmpty()) {
         continue;
       }
       IResource resource = VirtualFileConverter.convertToResource(vf, refPoint);
       if (resource == null) {
-        return null;
+        resource = vf.isDirectory() ? refPoint.getFolder(relativePath) : refPoint.getFile(relativePath);
       }
-      Path relativePath = rootPath.relativize(candidatePath);
       return new SharedTarget(session, refPoint, vf, resource, rootPath, relativePath);
     }
     return null;

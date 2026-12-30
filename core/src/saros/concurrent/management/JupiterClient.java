@@ -1,7 +1,9 @@
 package saros.concurrent.management;
 
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import saros.activities.ChecksumActivity;
 import saros.activities.JupiterActivity;
@@ -10,6 +12,7 @@ import saros.concurrent.jupiter.Operation;
 import saros.concurrent.jupiter.TransformationException;
 import saros.concurrent.jupiter.internal.Jupiter;
 import saros.filesystem.IFile;
+import saros.filesystem.IResource;
 import saros.session.ISarosSession;
 
 /** A JupiterClient manages Jupiter client docs for a single user with several files. */
@@ -48,6 +51,27 @@ public class JupiterClient {
 
   public synchronized void reset(IFile file) {
     this.clientDocs.remove(file);
+  }
+
+  /**
+   * Resets Jupiter client state for {@code resource} (either a single file or every file under a
+   * folder belonging to the same reference point).
+   */
+  public synchronized void resetResource(IResource resource) {
+    if (resource == null) return;
+    if (resource.getType() == IResource.Type.FILE) {
+      this.clientDocs.remove(resource);
+      return;
+    }
+    if (resource.getType() == IResource.Type.FOLDER) {
+      Path targetRel = resource.getReferencePointRelativePath().normalize();
+      this.clientDocs
+          .keySet()
+          .removeIf(
+              file ->
+                  Objects.equals(file.getReferencePoint(), resource.getReferencePoint())
+                      && file.getReferencePointRelativePath().normalize().startsWith(targetRel));
+    }
   }
 
   public synchronized void reset() {

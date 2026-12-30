@@ -10,6 +10,7 @@ import saros.activities.ChecksumActivity;
 import saros.activities.IActivity;
 import saros.activities.JupiterActivity;
 import saros.activities.QueueItem;
+import saros.activities.ShareSelectionActivity;
 import saros.concurrent.jupiter.TransformationException;
 import saros.filesystem.IFile;
 import saros.repackaged.picocontainer.Startable;
@@ -83,6 +84,10 @@ public class ConcurrentDocumentServer implements Startable {
    * @param activity the activity to handle
    */
   public void handleResourceChange(IActivity activity) {
+    if (activity instanceof ShareSelectionActivity) {
+      server.removeResource(((ShareSelectionActivity) activity).getResource());
+      return;
+    }
     resourceActivityFilter.handleFileDeletion(activity);
     resourceActivityFilter.handleFileCreation(activity);
   }

@@ -28,9 +28,12 @@ import saros.activities.IResourceActivity;
 import saros.annotations.Component;
 import saros.editor.EditorManager;
 import saros.filesystem.IFolder;
+import saros.filesystem.GitIgnoreMatcher;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
 import saros.filesystem.ResourceConverter;
+import saros.filesystem.ShareSelectionFilter;
+import saros.util.PathUtils;
 import saros.observables.FileReplacementInProgressObservable;
 import saros.repackaged.picocontainer.Startable;
 import saros.repackaged.picocontainer.annotations.Inject;
@@ -171,6 +174,42 @@ public class SharedResourcesManager extends AbstractActivityProducer
     for (IActivity activity : activities) {
       fireActivity(activity);
     }
+  }
+
+  /**
+   * Synchronizes a locally deleted file (e.g. from Pre-Sync {@code PUSH}) to remote session peers
+   * by dispatching {@link FileActivity} with {@link Type#REMOVED}, honoring {@code .git}, {@code
+   * .sarosignore}, and {@link GitIgnoreMatcher}.
+   */
+  public void syncDeletedResource(IReferencePoint referencePoint, java.nio.file.Path relativePath) {
+    if (referencePoint == null || relativePath == null || !sarosSession.hasWriteAccess()) {
+      return;
+    }
+    java.nio.file.Path normalized = PathUtils.normalize(relativePath);
+    if (ShareSelectionFilter.isConfigFile(normalized)) {
+      return;
+    }
+    for (java.nio.file.Path segment : normalized) {
+      if (".git".equals(segment.toString())) {
+        return;
+      }
+    }
+    IContainer rootDelegate = ResourceConverter.getDelegate(referencePoint);
+    if (rootDelegate == null) {
+      return;
+    }
+    org.eclipse.core.runtime.IPath rootLoc = rootDelegate.getLocation();
+    if (rootLoc != null
+        && GitIgnoreMatcher.isIgnored(rootLoc.toFile().toPath(), normalized, false)) {
+      return;
+    }
+    saros.filesystem.IFile wrapped = referencePoint.getFile(normalized);
+    if (wrapped == null || wrapped.isIgnored()) {
+      return;
+    }
+    fireActivity(
+        new FileActivity(
+            sarosSession.getLocalUser(), Type.REMOVED, Purpose.ACTIVITY, wrapped, null, null, null));
   }
 
   private void collectIncludedActivities(

@@ -12,9 +12,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.apache.log4j.Logger;
+import org.eclipse.lsp4j.MessageType;
 import saros.activities.EditorActivity;
 import saros.activities.IActivity;
 import saros.activities.TextEditActivity;
@@ -33,8 +35,11 @@ import saros.editor.text.TextSelection;
 import saros.filesystem.IFile;
 import saros.filesystem.IFolder;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.IResource;
 import saros.lsp.filesystem.LspFile;
 import saros.lsp.filesystem.LspFolder;
+import saros.lsp.protocol.SarosProtocol.OverwritePromptParams;
+import saros.lsp.protocol.SarosProtocol.OverwritePromptResponse;
 import saros.lsp.protocol.SarosProtocol.Position;
 import saros.lsp.protocol.SarosProtocol.Range;
 import saros.lsp.protocol.SarosProtocol.RemoteEditNotification;
@@ -53,6 +58,7 @@ import saros.session.ISarosSession;
 import saros.session.ISessionListener;
 import saros.session.User;
 import saros.util.LineSeparatorNormalizationUtil;
+import saros.util.PathUtils;
 
 /**
  * {@link IEditorManager} implementation for the Saros Language Server. Tracks open document buffers,
@@ -79,13 +85,46 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
   private final Map<String, IFile> remoteActiveFileObjects = new ConcurrentHashMap<>();
   private final Map<String, Boolean> remoteNonSharedFiles = new ConcurrentHashMap<>();
   private final Map<String, Position> remoteCursorPositions = new ConcurrentHashMap<>();
-  private final Map<Path, Long> remoteFsEchoUntilMs = new ConcurrentHashMap<>();
+  /** Type of incoming remote filesystem mutation used for echo suppression. */
+  public enum FsEchoKind {
+    CREATE,
+    DELETE,
+    WRITE
+  }
+
+  private static final class FsEchoKey {
+    final Path path;
+    final FsEchoKind kind;
+
+    FsEchoKey(Path path, FsEchoKind kind) {
+      this.path = path;
+      this.kind = kind;
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+      if (this == obj) return true;
+      if (!(obj instanceof FsEchoKey)) return false;
+      FsEchoKey other = (FsEchoKey) obj;
+      return kind == other.kind && Objects.equals(path, other.path);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(path, kind);
+    }
+  }
+
+  private final Map<FsEchoKey, Long> remoteFsEchoUntilMs = new ConcurrentHashMap<>();
+  private final Set<CompletableFuture<OverwritePromptResponse>> pendingOverwritePrompts =
+      ConcurrentHashMap.newKeySet();
   private static final long REMOTE_FS_ECHO_TTL_MS = 2000L;
   private final List<ISharedEditorListener> listeners = new CopyOnWriteArrayList<>();
 
   private volatile String followTargetJid;
   private volatile IFile locallyActiveFile;
   private volatile Runnable onRemoteEditorStateChanged;
+  private volatile Runnable onResourceTreeChanged;
 
   private final ISessionListener sessionListener =
       new ISessionListener() {
@@ -165,6 +204,17 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
     this.onRemoteEditorStateChanged = callback;
   }
 
+  public void setOnResourceTreeChanged(Runnable callback) {
+    this.onResourceTreeChanged = callback;
+  }
+
+  public void notifyResourceTreeChanged() {
+    Runnable callback = this.onResourceTreeChanged;
+    if (callback != null) {
+      callback.run();
+    }
+  }
+
   private void notifyRemoteEditorStateChanged() {
     Runnable callback = this.onRemoteEditorStateChanged;
     if (callback != null) {
@@ -199,6 +249,10 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
     remoteNonSharedFiles.clear();
     remoteCursorPositions.clear();
     remoteFsEchoUntilMs.clear();
+    for (CompletableFuture<OverwritePromptResponse> future : pendingOverwritePrompts) {
+      future.cancel(true);
+    }
+    pendingOverwritePrompts.clear();
   }
 
   /**
@@ -229,29 +283,30 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
     fireActivity(new EditorActivity(local, EditorActivity.Type.ACTIVATED, locallyActiveFile));
   }
 
-  /** Marks a path as modified by an incoming remote activity to suppress echo loops. */
-  public void markRemoteFsEcho(Path path) {
-    if (path == null) {
+  /** Marks a path and mutation kind as caused by a remote activity to suppress echo loops. */
+  public void markRemoteFsEcho(Path path, FsEchoKind kind) {
+    if (path == null || kind == null) {
       return;
     }
     Path normalized = path.toAbsolutePath().normalize();
     long now = System.currentTimeMillis();
     remoteFsEchoUntilMs.entrySet().removeIf(e -> e.getValue() < now);
-    remoteFsEchoUntilMs.put(normalized, now + REMOTE_FS_ECHO_TTL_MS);
+    remoteFsEchoUntilMs.put(new FsEchoKey(normalized, kind), now + REMOTE_FS_ECHO_TTL_MS);
   }
 
-  /** Returns {@code true} if the path was recently modified by an incoming remote activity. */
-  public boolean isRemoteFsEcho(Path path) {
-    if (path == null) {
+  /** Returns {@code true} if the path/kind was recently mutated by an incoming remote activity. */
+  public boolean isRemoteFsEcho(Path path, FsEchoKind kind) {
+    if (path == null || kind == null) {
       return false;
     }
     Path normalized = path.toAbsolutePath().normalize();
-    Long until = remoteFsEchoUntilMs.get(normalized);
+    FsEchoKey key = new FsEchoKey(normalized, kind);
+    Long until = remoteFsEchoUntilMs.get(key);
     if (until == null) {
       return false;
     }
     if (until < System.currentTimeMillis()) {
-      remoteFsEchoUntilMs.remove(normalized, until);
+      remoteFsEchoUntilMs.remove(key, until);
       return false;
     }
     return true;
@@ -483,16 +538,6 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
             new Position(sel.getStartPosition().getLineNumber(), sel.getStartPosition().getInLineOffset()),
             new Position(sel.getEndPosition().getLineNumber(), sel.getEndPosition().getInLineOffset()));
     remoteCursorPositions.put(userJid, range.start);
-    boolean stateChanged = false;
-    if (activity.getResource() != null) {
-      String prevUri = remoteActiveFiles.get(userJid);
-      boolean prevNonShared = Boolean.TRUE.equals(remoteNonSharedFiles.get(userJid));
-      String nextUri = toUri(activity.getResource());
-      remoteActiveFileObjects.put(userJid, activity.getResource());
-      remoteActiveFiles.put(userJid, nextUri);
-      remoteNonSharedFiles.put(userJid, false);
-      stateChanged = !Objects.equals(prevUri, nextUri) || prevNonShared;
-    }
 
     if (clientBridge != null) {
       clientBridge.notifyRemoteSelection(
@@ -502,9 +547,6 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
               resolveDisplayName(source),
               resolveColorHex(source),
               range));
-    }
-    if (stateChanged) {
-      notifyRemoteEditorStateChanged();
     }
   }
 
@@ -586,6 +628,42 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
     }
   }
 
+  /**
+   * Cleans up editor/awareness state for a remotely deleted file and notifies the LSP client so it
+   * can close any open tab and drop decorations/shared markers.
+   */
+  public void notifyFileDeleted(IFile file) {
+    if (file == null) {
+      return;
+    }
+    closeEditor(file);
+    if (file.equals(locallyActiveFile)) {
+      locallyActiveFile = null;
+    }
+    String uri = toUri(file);
+    boolean stateChanged = false;
+    List<String> affectedUsers = new ArrayList<>();
+    for (Map.Entry<String, String> entry : remoteActiveFiles.entrySet()) {
+      if (uri.equals(entry.getValue())) {
+        affectedUsers.add(entry.getKey());
+      }
+    }
+    for (String bare : affectedUsers) {
+      remoteActiveFiles.remove(bare);
+      remoteActiveFileObjects.remove(bare);
+      remoteCursorPositions.remove(bare);
+      remoteNonSharedFiles.put(bare, true);
+      stateChanged = true;
+    }
+    if (stateChanged) {
+      notifyRemoteEditorStateChanged();
+    }
+    if (clientBridge != null) {
+      clientBridge.notifyRemoteEditorActivity(
+          new RemoteEditorActivityNotification("", uri, "DELETED", false));
+    }
+  }
+
   public void closeEditorsInFolder(IFolder folder) {
     if (!(folder instanceof LspFolder)) {
       return;
@@ -598,8 +676,175 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
       }
     }
     for (IFile file : toClose) {
-      closeEditor(file);
+      notifyFileDeleted(file);
     }
+    if (clientBridge != null) {
+      clientBridge.notifyRemoteEditorActivity(
+          new RemoteEditorActivityNotification(
+              "", folderLoc.toUri().toString(), "FOLDER_DELETED", false));
+    }
+  }
+
+  /**
+   * Detaches local/remote editor tracking for a resource removed from the shared session without
+   * deleting it from disk or closing editor tabs on the client.
+   */
+  public void notifyResourceExcluded(IResource resource) {
+    if (resource == null) {
+      return;
+    }
+    boolean isFolder = resource.getType() == IResource.Type.FOLDER;
+    List<IFile> matchingOpen = new ArrayList<>();
+    for (IFile openFile : openBuffers.keySet()) {
+      if (matchesResource(openFile, resource)) {
+        matchingOpen.add(openFile);
+      }
+    }
+    for (IFile openFile : matchingOpen) {
+      closeEditor(openFile);
+    }
+    if (locallyActiveFile != null && matchesResource(locallyActiveFile, resource)) {
+      locallyActiveFile = null;
+    }
+    String uri = toResourceUri(resource);
+    List<String> affectedUsers = new ArrayList<>();
+    for (Map.Entry<String, IFile> entry : remoteActiveFileObjects.entrySet()) {
+      if (matchesResource(entry.getValue(), resource)) {
+        affectedUsers.add(entry.getKey());
+      }
+    }
+    if (!isFolder) {
+      for (Map.Entry<String, String> entry : remoteActiveFiles.entrySet()) {
+        if (uri.equals(entry.getValue()) && !affectedUsers.contains(entry.getKey())) {
+          affectedUsers.add(entry.getKey());
+        }
+      }
+    }
+    for (String bare : affectedUsers) {
+      remoteActiveFiles.remove(bare);
+      remoteActiveFileObjects.remove(bare);
+      remoteCursorPositions.remove(bare);
+      remoteNonSharedFiles.put(bare, true);
+    }
+    if (clientBridge != null) {
+      clientBridge.notifyRemoteEditorActivity(
+          new RemoteEditorActivityNotification(
+              "", uri, isFolder ? "FOLDER_EXCLUDED" : "EXCLUDED", false));
+    }
+    notifyRemoteEditorStateChanged();
+    notifyResourceTreeChanged();
+  }
+
+  /** Notifies the client that a resource was added back to the shared session. */
+  public void notifyResourceIncluded(IResource resource) {
+    if (resource == null) {
+      return;
+    }
+    boolean isFolder = resource.getType() == IResource.Type.FOLDER;
+    String uri = toResourceUri(resource);
+    if (clientBridge != null) {
+      clientBridge.notifyRemoteEditorActivity(
+          new RemoteEditorActivityNotification(
+              "", uri, isFolder ? "FOLDER_INCLUDED" : "INCLUDED", false));
+    }
+    notifyResourceTreeChanged();
+  }
+
+  /**
+   * Asks the client whether to overwrite a locally differing file during a remote {@code "Add to
+   * Session"} include. Tracked so {@link #stop()} cancels any in-flight prompt.
+   */
+  public CompletableFuture<OverwritePromptResponse> promptOverwrite(User source, IFile file) {
+    if (clientBridge == null) {
+      return CompletableFuture.completedFuture(new OverwritePromptResponse("backup"));
+    }
+    String senderJid = source != null ? source.getJID().getBareJID().toString() : "";
+    String senderName = source != null ? resolveDisplayName(source) : senderJid;
+    if (senderName == null || senderName.isBlank()) {
+      senderName = senderJid;
+    }
+    String projectName =
+        file != null && file.getReferencePoint() != null ? file.getReferencePoint().getName() : "";
+    String relativePath =
+        file != null && file.getReferencePointRelativePath() != null
+            ? PathUtils.toPortableString(file.getReferencePointRelativePath())
+            : "";
+    String uri = toUri(file);
+    OverwritePromptParams params =
+        new OverwritePromptParams(senderName, senderJid, projectName, relativePath, uri);
+    CompletableFuture<OverwritePromptResponse> future = clientBridge.promptOverwrite(params);
+    if (future == null) {
+      return CompletableFuture.completedFuture(new OverwritePromptResponse("backup"));
+    }
+    pendingOverwritePrompts.add(future);
+    future.whenComplete((r, t) -> pendingOverwritePrompts.remove(future));
+    return future;
+  }
+
+  /** Sends an informational notification message to the connected LSP client. */
+  public void showInfoMessage(String message) {
+    if (clientBridge != null && message != null) {
+      clientBridge.showMessage(MessageType.Info, message);
+    }
+  }
+
+  /** Returns {@code true} if an editor buffer is currently tracked open for {@code file}. */
+  public boolean isBufferOpen(IFile file) {
+    return file != null && openBuffers.containsKey(file);
+  }
+
+  /** Returns the disk-eol content of an open buffer (or {@code null} if not open). */
+  public String getOpenBufferDiskContent(IFile file) {
+    DocumentBuffer buf = file != null ? openBuffers.get(file) : null;
+    return buf != null ? buf.getDiskContent() : null;
+  }
+
+  /** Replaces an open buffer's content and pushes a full-range remote edit if it changed. */
+  public void replaceOpenBufferContent(IFile file, String content, User source) {
+    DocumentBuffer buffer = file != null ? openBuffers.get(file) : null;
+    if (buffer == null) {
+      return;
+    }
+    String before = buffer.getContent();
+    buffer.setContent(content, buffer.getLineSeparator());
+    String after = buffer.getContent();
+    if (!Objects.equals(before, after) && clientBridge != null) {
+      Range range =
+          new Range(
+              new Position(0, 0), DocumentPositionConverter.toPosition(before, before.length()));
+      String userJid = source != null ? source.getJID().getBareJID().toString() : "";
+      String colorHex = resolveColorHex(source);
+      clientBridge.notifyRemoteEdit(
+          new RemoteEditNotification(toUri(file), userJid, colorHex, range, after, before));
+    }
+  }
+
+  private static boolean matchesResource(IFile candidate, IResource target) {
+    if (candidate == null || target == null) {
+      return false;
+    }
+    if (target.getType() == IResource.Type.FILE) {
+      return candidate.equals(target);
+    }
+    if (target.getType() == IResource.Type.FOLDER) {
+      if (!Objects.equals(candidate.getReferencePoint(), target.getReferencePoint())) {
+        return false;
+      }
+      String folderRel = PathUtils.toPortableString(target.getReferencePointRelativePath());
+      String fileRel = PathUtils.toPortableString(candidate.getReferencePointRelativePath());
+      return folderRel.isEmpty() || fileRel.equals(folderRel) || fileRel.startsWith(folderRel + "/");
+    }
+    return false;
+  }
+
+  private static String toResourceUri(IResource resource) {
+    if (resource instanceof LspFile) {
+      return ((LspFile) resource).getLocation().toUri().toString();
+    }
+    if (resource instanceof LspFolder) {
+      return ((LspFolder) resource).getLocation().toUri().toString();
+    }
+    return resource != null ? resource.toString() : "";
   }
 
   // ---- IEditorManager ----

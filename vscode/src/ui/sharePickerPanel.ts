@@ -3,10 +3,14 @@ import * as crypto from 'crypto';
 import { ShareTreeNode } from '../protocol';
 import { escapeHtml } from '../util/timestamp';
 
+export interface SharePickerOptions {
+  mode?: 'share' | 'addToSession';
+}
+
 /**
- * Checkbox tree picker Webview for sharing a workspace folder with
- * `.sarosignore` and `.gitignore` awareness backed by `saros/session/getShareTree`
- * and `saros/session/setShareFilter`.
+ * Checkbox tree picker Webview for sharing a workspace folder or adding a
+ * project to an active session with `.sarosignore` and `.gitignore` awareness
+ * backed by `saros/session/getShareTree` and `saros/session/setShareFilter`.
  */
 export class SharePickerPanel {
   public static readonly viewType = 'saros.sharePicker';
@@ -15,11 +19,17 @@ export class SharePickerPanel {
     folderPath: string,
     targetJid: string,
     tree: ShareTreeNode,
-    onConfirm: (excludedPaths: string[]) => Promise<void> | void
+    onConfirm: (excludedPaths: string[], includedPaths: string[]) => Promise<void> | void,
+    options?: SharePickerOptions
   ): void {
+    const mode = options?.mode ?? 'share';
+    const panelTitle =
+      mode === 'addToSession'
+        ? `Add ${tree.name || folderPath} to Session`
+        : `Share ${tree.name || folderPath}`;
     const panel = vscode.window.createWebviewPanel(
       SharePickerPanel.viewType,
-      `Share ${tree.name || folderPath}`,
+      panelTitle,
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
@@ -29,12 +39,16 @@ export class SharePickerPanel {
     );
 
     const nonce = crypto.randomBytes(16).toString('base64');
-    panel.webview.html = SharePickerPanel.buildHtml(nonce, folderPath, targetJid, tree);
+    panel.webview.html = SharePickerPanel.buildHtml(nonce, folderPath, targetJid, tree, mode);
 
     panel.webview.onDidReceiveMessage(
-      async (msg: { command: string; excludedPaths?: string[] }) => {
+      async (msg: {
+        command: string;
+        excludedPaths?: string[];
+        includedPaths?: string[];
+      }) => {
         if (msg.command === 'confirm') {
-          await onConfirm(msg.excludedPaths ?? []);
+          await onConfirm(msg.excludedPaths ?? [], msg.includedPaths ?? []);
           panel.dispose();
         } else if (msg.command === 'cancel') {
           panel.dispose();
@@ -78,14 +92,14 @@ export class SharePickerPanel {
       ? `<button type="button" class="tree-toggle" aria-expanded="${startCollapsed ? 'false' : 'true'}" title="Expand or collapse folder">${startCollapsed ? '▸' : '▾'}</button>`
       : '<span class="tree-spacer"></span>';
     const itemContent = hasChildren
-      ? `<input type="checkbox" class="node-cb" data-path="${escapeHtml(node.relativePath)}" data-dir="1" ${checked} />
+      ? `<input type="checkbox" class="node-cb" data-path="${escapeHtml(node.relativePath)}" data-dir="1" data-git-ignored="${node.gitIgnored ? '1' : '0'}" ${checked} />
          <span class="dir-label" role="button" tabindex="0">
            <span class="icon">${icon}</span>
            <span class="name">${escapeHtml(node.name)}</span>
            ${badges.join(' ')}
          </span>`
       : `<label class="tree-label">
-           <input type="checkbox" class="node-cb" data-path="${escapeHtml(node.relativePath)}" data-dir="${node.isDirectory ? '1' : '0'}" ${checked} />
+           <input type="checkbox" class="node-cb" data-path="${escapeHtml(node.relativePath)}" data-dir="${node.isDirectory ? '1' : '0'}" data-git-ignored="${node.gitIgnored ? '1' : '0'}" ${checked} />
            <span class="icon">${icon}</span>
            <span class="name">${escapeHtml(node.name)}</span>
            ${badges.join(' ')}
@@ -110,9 +124,19 @@ export class SharePickerPanel {
     nonce: string,
     folderPath: string,
     targetJid: string,
-    tree: ShareTreeNode
+    tree: ShareTreeNode,
+    mode: 'share' | 'addToSession'
   ): string {
     const rows = SharePickerPanel.renderNode(tree, 0);
+    const heading = mode === 'addToSession' ? 'Add Project to Session' : 'Share Workspace Folder';
+    const metaHtml =
+      mode === 'addToSession'
+        ? `Folder: <b>${escapeHtml(folderPath)}</b><br/>Unchecked items will be excluded and saved to <code>.sarosignore</code>.`
+        : `Folder: <b>${escapeHtml(folderPath)}</b> &rarr; Invite: <b>${escapeHtml(targetJid)}</b><br/>Unchecked items will be excluded and saved to <code>.sarosignore</code>.`;
+    const primaryLabel =
+      mode === 'addToSession'
+        ? 'Save .sarosignore &amp; Add to Session'
+        : 'Save .sarosignore &amp; Share';
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -220,8 +244,8 @@ export class SharePickerPanel {
   </style>
 </head>
 <body>
-  <h2>Share Workspace Folder</h2>
-  <div class="meta">Folder: <b>${escapeHtml(folderPath)}</b> &rarr; Invite: <b>${escapeHtml(targetJid)}</b><br/>Unchecked items will be excluded and saved to <code>.sarosignore</code>.</div>
+  <h2>${heading}</h2>
+  <div class="meta">${metaHtml}</div>
   <div class="tree-header">
     <span class="tree-title">Files to Share</span>
     <div class="tree-tools">
@@ -233,7 +257,7 @@ export class SharePickerPanel {
   </div>
   <div class="tree">${rows || '<div class="meta">Folder is empty.</div>'}</div>
   <div class="actions">
-    <button id="shareBtn" type="button" class="primary">Save .sarosignore &amp; Share</button>
+    <button id="shareBtn" type="button" class="primary">${primaryLabel}</button>
     <button id="cancelBtn" type="button" class="secondary">Cancel</button>
   </div>
   <script nonce="${nonce}">
@@ -350,10 +374,31 @@ export class SharePickerPanel {
     });
 
     document.getElementById('shareBtn').addEventListener('click', () => {
-      const excludedPaths = checkboxes
-        .filter((cb) => !cb.checked && !cb.indeterminate)
-        .map((cb) => cb.dataset.path);
-      vscode.postMessage({ command: 'confirm', excludedPaths });
+      const includedPaths = [];
+      const rawExcluded = [];
+      checkboxes.forEach((cb) => {
+        const p = cb.dataset.path;
+        const isTopLevel = p.indexOf('/') === -1;
+        if (isTopLevel && (cb.checked || cb.indeterminate)) {
+          includedPaths.push(p);
+        } else if (!isTopLevel && cb.checked && cb.dataset.gitIgnored === '1') {
+          includedPaths.push(p);
+        }
+        if (!cb.checked && !cb.indeterminate) {
+          rawExcluded.push(p);
+        }
+      });
+      const excludedSet = new Set(rawExcluded);
+      const excludedPaths = rawExcluded.filter((p) => {
+        const parts = p.split('/');
+        for (let i = 1; i < parts.length; i++) {
+          if (excludedSet.has(parts.slice(0, i).join('/'))) {
+            return false;
+          }
+        }
+        return true;
+      });
+      vscode.postMessage({ command: 'confirm', excludedPaths, includedPaths });
     });
     document.getElementById('cancelBtn').addEventListener('click', () => {
       vscode.postMessage({ command: 'cancel' });

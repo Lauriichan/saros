@@ -7,7 +7,9 @@ import static org.easymock.EasyMock.createNiceMock;
 import static org.easymock.EasyMock.expect;
 import static org.easymock.EasyMock.expectLastCall;
 import static org.easymock.EasyMock.isA;
+import static org.easymock.EasyMock.isNull;
 import static org.easymock.EasyMock.replay;
+import static org.easymock.EasyMock.reset;
 import static org.easymock.EasyMock.verify;
 
 import java.io.ByteArrayInputStream;
@@ -28,6 +30,8 @@ import saros.activities.FileActivity.Type;
 import saros.filesystem.EclipseFile;
 import saros.filesystem.EclipseReferencePoint;
 import saros.net.xmpp.JID;
+import saros.session.ISarosSession;
+import saros.session.ShareSelectionManager;
 import saros.session.User;
 
 public class FileActivityConsumerTest {
@@ -120,6 +124,34 @@ public class FileActivityConsumerTest {
 
     // ensure file was written
     verify(file);
+  }
+
+  @Test
+  public void testStartRegistersInjectedShareSelectionManagerWhenSessionLookupReturnsNull() {
+    reset(resourceChangeListener);
+    replay(resourceChangeListener);
+
+    ISarosSession session = createNiceMock(ISarosSession.class);
+    expect(session.getComponent(ShareSelectionManager.class)).andStubReturn(null);
+
+    ShareSelectionManager ssm = createMock(ShareSelectionManager.class);
+    ssm.setReferencePointRootResolver(anyObject());
+    expectLastCall().once();
+    ssm.addListener(anyObject());
+    expectLastCall().once();
+    ssm.removeListener(anyObject());
+    expectLastCall().once();
+    ssm.setReferencePointRootResolver(isNull());
+    expectLastCall().once();
+
+    replay(session, ssm);
+
+    FileActivityConsumer injectedConsumer =
+        new FileActivityConsumer(session, resourceChangeListener, null, ssm);
+    injectedConsumer.start();
+    injectedConsumer.stop();
+
+    verify(ssm);
   }
 
   private FileActivity createFileActivity(byte[] content) {

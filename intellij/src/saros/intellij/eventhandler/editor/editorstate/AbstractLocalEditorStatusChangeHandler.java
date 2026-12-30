@@ -22,8 +22,8 @@ public abstract class AbstractLocalEditorStatusChangeHandler implements IProject
 
   protected final Project project;
 
-  private boolean enabled;
-  private boolean disposed;
+  private volatile boolean enabled;
+  private volatile boolean disposed;
 
   private MessageBusConnection messageBusConnection;
 
@@ -65,7 +65,18 @@ public abstract class AbstractLocalEditorStatusChangeHandler implements IProject
     messageBusConnection = project.getMessageBus().connect();
 
     registerListeners(messageBusConnection);
+    onEnabled();
   }
+
+  /**
+   * Hook called from {@link #subscribe()} after {@link #registerListeners(MessageBusConnection)}.
+   */
+  protected void onEnabled() {}
+
+  /**
+   * Hook called from {@link #unsubscribe()} before disconnecting the {@link MessageBusConnection}.
+   */
+  protected void onDisabled() {}
 
   /**
    * Registers the needed listeners with the given MessageBusConnection.
@@ -79,6 +90,8 @@ public abstract class AbstractLocalEditorStatusChangeHandler implements IProject
 
   /** Disconnects and drops the held MessageBusConnection. */
   private void unsubscribe() {
+    onDisabled();
+
     messageBusConnection.disconnect();
 
     messageBusConnection = null;
@@ -97,14 +110,12 @@ public abstract class AbstractLocalEditorStatusChangeHandler implements IProject
     assert !disposed || !enabled : "disposed listeners must not be enabled";
 
     if (this.enabled && !enabled) {
+      this.enabled = false;
       unsubscribe();
 
-      this.enabled = false;
-
     } else if (!this.enabled && enabled) {
-      subscribe();
-
       this.enabled = true;
+      subscribe();
     }
   }
 

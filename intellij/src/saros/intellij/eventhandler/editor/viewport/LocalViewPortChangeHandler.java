@@ -78,6 +78,9 @@ public class LocalViewPortChangeHandler implements IProjectEventHandler {
     assert enabled : "the visible area listener was triggered while it was disabled";
 
     Editor editor = event.getEditor();
+    if (editor.getProject() != null && !project.equals(editor.getProject())) {
+      return;
+    }
     Rectangle newVisibleRectangle = event.getNewRectangle();
 
     IFile file = editorManager.getFileForOpenEditor(editor.getDocument());

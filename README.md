@@ -13,9 +13,9 @@ Saros is an open-source plugin for connecting multiple IDEs for distributed coll
 ## Supported IDEs & Prerequisites
 
 * **Java 25 (JDK 25)** (Gradle `9.9.4` wrapper is included via `./gradlew` / `gradlew.bat`).
-* **Eclipse 2026-12** (Platform `4.42`)
-* **IntelliJ IDEA 2026.3** (Build `263.*`, Dynamic Plugin Eligible)
-* **VS Code / VSCodium** (`>= 1.85`, 100% open-source VSCodium-compatible; requires `redhat.java` for Java runtime discovery, and Node.js `>= 20` when building the `.vsix` from source)
+* **Eclipse 2026-12** (Platform `4.42`) — reasonably stable for collaborative sessions
+* **IntelliJ IDEA 2026.3** (Build `263.*`, Dynamic Plugin Eligible) — reasonably stable for collaborative sessions
+* **VS Code / VSCodium** (`>= 1.85`, 100% open-source VSCodium-compatible; requires `redhat.java` for Java runtime discovery, and Node.js `>= 20` when building the `.vsix` from source) — experimental; expect rough edges and occasional synchronization issues
 
 ## Key Features (Cross-IDE Parity)
 
@@ -50,6 +50,8 @@ Output: `build/distribution/intellij/saros-intellij.zip`
 To install, open **Settings → Plugins → ⚙️ → Install Plugin from Disk…**, select the zip file, and restart IntelliJ IDEA.
 
 ### Language Server (`saros.lsp`) & VS Code / VSCodium Extension
+
+> **Note:** While the Eclipse and IntelliJ IDEA plugins are reasonably stable for collaborative sessions, the VS Code / VSCodium extension is still highly experimental.
 
 ```bash
 ./gradlew sarosLsp

@@ -632,7 +632,78 @@ export class CollabEditorManager implements vscode.Disposable {
     await this.revealRemoteRange(uri, start, end);
   }
 
+  private async closeTabsForDeletedResource(
+    targetUri: vscode.Uri,
+    isFolder: boolean
+  ): Promise<void> {
+    const targetKey = CollabEditorManager.uriKey(targetUri);
+    const sep = process.platform === 'win32' ? '\\' : '/';
+    const prefix = targetKey.endsWith(sep) ? targetKey : targetKey + sep;
+    const matches: Array<{ tab: vscode.Tab; uri: vscode.Uri; tabKey: string }> = [];
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        if (tab.input instanceof vscode.TabInputText) {
+          const tabUri = tab.input.uri;
+          const tabKey = CollabEditorManager.uriKey(tabUri);
+          if (tabKey === targetKey || (isFolder && tabKey.startsWith(prefix))) {
+            matches.push({ tab, uri: tabUri, tabKey });
+          }
+        }
+      }
+    }
+    for (const { tab, uri, tabKey } of matches) {
+      const dirtyDoc = vscode.workspace.textDocuments.find(
+        (doc) => doc.isDirty && CollabEditorManager.uriKey(doc.uri) === tabKey
+      );
+      if (dirtyDoc) {
+        try {
+          await vscode.window.showTextDocument(dirtyDoc, {
+            viewColumn: tab.group.viewColumn,
+            preserveFocus: false,
+            preview: false,
+          });
+          await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+        } catch (err) {
+          this.client.log(
+            `[Saros] Failed to revert/close deleted tab ${uri.toString()}: ${String(err)}`
+          );
+        }
+      } else {
+        try {
+          await vscode.window.tabGroups.close(tab, true);
+        } catch (err) {
+          this.client.log(
+            `[Saros] Failed to close deleted tab ${uri.toString()}: ${String(err)}`
+          );
+        }
+      }
+    }
+  }
+
   private async handleRemoteEditorActivity(event: RemoteEditorActivityEvent): Promise<void> {
+    if (event.action === 'DELETED' || event.action === 'FOLDER_DELETED') {
+      if (!event.uri) {
+        return;
+      }
+      const uri = vscode.Uri.parse(event.uri);
+      this.markResourceExcluded(uri);
+      await this.closeTabsForDeletedResource(uri, event.action === 'FOLDER_DELETED');
+      return;
+    }
+    if (event.action === 'EXCLUDED' || event.action === 'FOLDER_EXCLUDED') {
+      if (!event.uri) {
+        return;
+      }
+      this.markResourceExcluded(vscode.Uri.parse(event.uri));
+      return;
+    }
+    if (event.action === 'INCLUDED' || event.action === 'FOLDER_INCLUDED') {
+      if (!event.uri) {
+        return;
+      }
+      this.resyncOpenDocument(vscode.Uri.parse(event.uri));
+      return;
+    }
     if ((!event.follow && !this.isFollowingUser(event.userJid)) || !event.uri || event.action === 'CLOSED') {
       return;
     }

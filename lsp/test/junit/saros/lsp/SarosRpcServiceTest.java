@@ -25,6 +25,7 @@ import saros.activities.EditorActivity;
 import saros.activities.FileActivity;
 import saros.activities.FolderCreatedActivity;
 import saros.activities.IActivity;
+import saros.activities.ShareSelectionActivity;
 import saros.activities.TextEditActivity;
 import saros.activities.TextSelectionActivity;
 import saros.communication.InfoManager;
@@ -39,6 +40,7 @@ import saros.lsp.chat.LspChatManager;
 import saros.lsp.editor.LspEditorManager;
 import saros.lsp.filesystem.LspReferencePoint;
 import saros.lsp.filesystem.LspWorkspace;
+import saros.lsp.filesystem.ShareTreeBuilder;
 import saros.lsp.preferences.LspPreferenceStore;
 import saros.lsp.preferences.LspPreferences;
 import saros.lsp.protocol.SarosProtocol.AcceptResourcesParams;
@@ -106,6 +108,7 @@ import saros.preferences.PreferenceStore;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
 import saros.session.SessionEndReason;
+import saros.session.ShareSelectionManager;
 import saros.session.User;
 import saros.session.ColorNegotiationHook;
 
@@ -324,7 +327,26 @@ public class SarosRpcServiceTest {
     assertEquals(3, cursor.line);
     assertEquals(7, cursor.character);
 
+    // Selection in another file must NOT hijack active remote file (driven solely by EditorActivity)
+    Path otherSrcFile = dir.resolve("src/Other.java");
+    Files.writeString(otherSrcFile, "class Other {}", StandardCharsets.UTF_8);
+    IFile otherFile = rp.getFile("src/Other.java");
+    em.applyRemoteSelection(
+        new TextSelectionActivity(
+            remote, new TextSelection(new TextPosition(1, 2), new TextPosition(1, 5)), otherFile));
+    assertEquals("src/Main.java", em.getActiveFileRelativePathForUser("bob@example.org"));
+    assertFalse(em.hasNonSharedFileOpen("bob@example.org"));
+    assertEquals(1, em.getCursorPositionForUser("bob@example.org").line);
+    assertEquals(2, em.getCursorPositionForUser("bob@example.org").character);
+
     em.applyRemoteEditorActivity(new EditorActivity(remote, EditorActivity.Type.ACTIVATED, null));
+    assertTrue(em.hasNonSharedFileOpen("bob@example.org"));
+    assertEquals(null, em.getActiveFileRelativePathForUser("bob@example.org"));
+
+    // Selection while non-shared file is active must NOT clear hasNonSharedFileOpen
+    em.applyRemoteSelection(
+        new TextSelectionActivity(
+            remote, new TextSelection(new TextPosition(0, 1), new TextPosition(0, 3)), otherFile));
     assertTrue(em.hasNonSharedFileOpen("bob@example.org"));
     assertEquals(null, em.getActiveFileRelativePathForUser("bob@example.org"));
   }
@@ -401,7 +423,7 @@ public class SarosRpcServiceTest {
     rpc1.putIncomingResourceNegotiation("neg-1", neg1);
     assertTrue(rpc1.declineResources(new NegotiationIdParams("neg-1")).get().ok);
     assertTrue(neg1.cancelCalled);
-    assertEquals("Declined by user", neg1.cancelReason);
+    assertEquals(null, neg1.cancelReason);
     assertEquals(NegotiationTools.CancelOption.NOTIFY_PEER, neg1.cancelOption);
     assertTrue("Expected non-host session to stop", stopLatch.await(5, TimeUnit.SECONDS));
     EasyMock.verify(sm1);
@@ -529,6 +551,7 @@ public class SarosRpcServiceTest {
     ISarosSession session = EasyMock.createMock(ISarosSession.class);
     EasyMock.expect(session.getID()).andReturn("sess-filter").anyTimes();
     ISarosSessionManager sm = EasyMock.createMock(ISarosSessionManager.class);
+    EasyMock.expect(sm.getSession()).andReturn(null).anyTimes();
     EasyMock.replay(session, sm);
 
     CountDownLatch runLatch = new CountDownLatch(1);
@@ -622,6 +645,7 @@ public class SarosRpcServiceTest {
     ISarosSession session = EasyMock.createMock(ISarosSession.class);
     EasyMock.expect(session.getID()).andReturn("sess-dyn").anyTimes();
     EasyMock.expect(session.isHost()).andReturn(true).anyTimes();
+    EasyMock.expect(session.hasWriteAccess()).andReturn(true).anyTimes();
     EasyMock.expect(session.getHost()).andReturn(local).anyTimes();
     EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
     EasyMock.expect(session.getUsers()).andReturn(List.of(local)).anyTimes();
@@ -630,6 +654,7 @@ public class SarosRpcServiceTest {
         .anyTimes();
     EasyMock.expect(session.getReferencePointId(rp)).andReturn("rp-dyn").anyTimes();
     EasyMock.expect(session.getComponent(LspEditorManager.class)).andReturn(em).anyTimes();
+    EasyMock.expect(session.getComponent(ShareSelectionManager.class)).andReturn(null).anyTimes();
 
     ISarosSessionManager sm = EasyMock.createMock(ISarosSessionManager.class);
     EasyMock.expect(sm.getSession()).andReturn(session).anyTimes();
@@ -793,6 +818,7 @@ public class SarosRpcServiceTest {
     ISarosSession session = EasyMock.createMock(ISarosSession.class);
     EasyMock.expect(session.getID()).andReturn("sess-fs").anyTimes();
     EasyMock.expect(session.isHost()).andReturn(true).anyTimes();
+    EasyMock.expect(session.hasWriteAccess()).andReturn(true).anyTimes();
     EasyMock.expect(session.getHost()).andReturn(local).anyTimes();
     EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
     EasyMock.expect(session.getUsers()).andReturn(List.of(local)).anyTimes();
@@ -854,7 +880,7 @@ public class SarosRpcServiceTest {
     Files.writeString(newShared, "class Added {}\r\n", StandardCharsets.UTF_8);
     Files.writeString(newIgnoredLog, "ignored", StandardCharsets.UTF_8);
     Files.writeString(newEchoed, "echo", StandardCharsets.UTF_8);
-    em.markRemoteFsEcho(newEchoed);
+    em.markRemoteFsEcho(newEchoed, LspEditorManager.FsEchoKind.CREATE);
 
     assertTrue(
         rpc.filesCreated(
@@ -1163,6 +1189,7 @@ public class SarosRpcServiceTest {
     ISarosSession session = EasyMock.createMock(ISarosSession.class);
     EasyMock.expect(session.getID()).andReturn("sess-follow").anyTimes();
     EasyMock.expect(session.isHost()).andReturn(true).anyTimes();
+    EasyMock.expect(session.hasWriteAccess()).andReturn(true).anyTimes();
     EasyMock.expect(session.getHost()).andReturn(local).anyTimes();
     EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
     EasyMock.expect(session.getUsers()).andReturn(List.of(local, bob)).anyTimes();
@@ -1272,6 +1299,342 @@ public class SarosRpcServiceTest {
     EditorOpenResponse resp = rpc.editorOpen(open).get();
     assertTrue(resp.ok);
     assertFalse(resp.shared);
+    rpc.shutdown();
+  }
+
+  @Test
+  public void testShareTreeBuilderPersistsExcludeUnlistedRootFilesAndTopLevelIncludes()
+      throws Exception {
+    Path root = tempFolder.newFolder("share-builder-root").toPath();
+    Files.createDirectories(root.resolve("src"));
+    Files.createDirectories(root.resolve(".git"));
+    Files.writeString(root.resolve(".gitignore"), "*.log\n", StandardCharsets.UTF_8);
+    Files.writeString(root.resolve("README.md"), "# demo\n", StandardCharsets.UTF_8);
+    Files.writeString(root.resolve("debug.log"), "noise\n", StandardCharsets.UTF_8);
+    Files.writeString(root.resolve("src/Keep.java"), "class Keep {}\n", StandardCharsets.UTF_8);
+    Files.writeString(root.resolve("src/Skip.java"), "class Skip {}\n", StandardCharsets.UTF_8);
+    Files.writeString(root.resolve(".git/HEAD"), "ref: main\n", StandardCharsets.UTF_8);
+
+    LspReferencePoint rp = new LspReferencePoint("sb", root);
+    ShareSelectionFilter saved =
+        ShareTreeBuilder.saveExcludedPaths(rp, root, List.of("src/Skip.java"));
+    assertTrue(saved.isExcludeUnlistedRootFiles());
+    assertTrue(saved.getExplicitlyIncluded().contains(java.nio.file.Paths.get("src")));
+    assertTrue(saved.getExplicitlyIncluded().contains(java.nio.file.Paths.get("README.md")));
+    assertFalse(saved.getExplicitlyIncluded().contains(java.nio.file.Paths.get("debug.log")));
+    assertFalse(saved.getExplicitlyIncluded().contains(java.nio.file.Paths.get(".git")));
+    assertTrue(saved.apply(java.nio.file.Paths.get("src/Skip.java"), false));
+    assertFalse(saved.apply(java.nio.file.Paths.get("src/NewFile.java"), false));
+    assertTrue(saved.apply(java.nio.file.Paths.get("unlisted-root.txt"), false));
+
+    ShareSelectionFilter reloaded = ShareSelectionFilter.load(root);
+    assertNotNull(reloaded);
+    assertTrue(reloaded.isExcludeUnlistedRootFiles());
+    assertTrue(reloaded.apply(java.nio.file.Paths.get("unlisted-root.txt"), false));
+  }
+
+  @Test
+  public void testAcceptResourcesDefaultFilterSetsExcludeUnlistedRootFiles() throws Exception {
+    Path srcProjectDir = tempFolder.newFolder("accept-default-src").toPath();
+    Files.createDirectories(srcProjectDir.resolve("src"));
+    Files.writeString(srcProjectDir.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
+    Files.writeString(srcProjectDir.resolve("src/Main.java"), "class Main {}", StandardCharsets.UTF_8);
+    LspReferencePoint srcRp = new LspReferencePoint("def", srcProjectDir);
+    FileList fileList =
+        FileListFactory.createFileList(srcRp, new NullChecksumCache(), new NullProgressMonitor());
+    ResourceNegotiationData data =
+        new ResourceNegotiationData("rp-def", "def", fileList, Collections.emptyMap());
+
+    Path targetDir = tempFolder.getRoot().toPath().resolve("accept-default-target");
+    LspWorkspace ws = new LspWorkspace();
+    ISarosSession session = EasyMock.createMock(ISarosSession.class);
+    EasyMock.expect(session.getID()).andReturn("sess-def").anyTimes();
+    ISarosSessionManager sm = EasyMock.createMock(ISarosSessionManager.class);
+    EasyMock.expect(sm.getSession()).andReturn(null).anyTimes();
+    EasyMock.replay(session, sm);
+
+    CountDownLatch runLatch = new CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicReference<ShareSelectionFilter> seen =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    AbstractIncomingResourceNegotiation stubNeg =
+        new AbstractIncomingResourceNegotiation(
+            new JID("host@example.org"),
+            "neg-def",
+            List.of(data),
+            sm,
+            session,
+            null,
+            ws,
+            null,
+            null,
+            null,
+            null) {
+          @Override
+          protected void transfer(
+              IProgressMonitor monitor,
+              java.util.Map<String, IReferencePoint> mapping,
+              List<FileList> missingFiles) {}
+
+          @Override
+          public ResourceNegotiation.Status run(
+              java.util.Map<String, IReferencePoint> mapping, IProgressMonitor monitor) {
+            seen.set(ShareSelectionRegistry.getFilter(mapping.get("rp-def")));
+            runLatch.countDown();
+            return ResourceNegotiation.Status.OK;
+          }
+        };
+
+    SarosRpcService rpc = new SarosRpcService(new LspClientBridge(), null, ws, null);
+    rpc.setSessionManager(sm);
+    rpc.putIncomingResourceNegotiation("neg-def", stubNeg);
+
+    AcceptResourcesParams params = new AcceptResourcesParams();
+    params.negotiationId = "neg-def";
+    params.folderMappings.put("rp-def", targetDir.toString());
+    assertTrue(rpc.acceptResources(params).get().ok);
+    assertTrue(runLatch.await(5, TimeUnit.SECONDS));
+
+    ShareSelectionFilter filter = seen.get();
+    assertNotNull(filter);
+    assertTrue(filter.isExcludeUnlistedRootFiles());
+    assertTrue(filter.getExplicitlyIncluded().contains(java.nio.file.Paths.get("src")));
+    assertTrue(filter.getExplicitlyIncluded().contains(java.nio.file.Paths.get("pom.xml")));
+    assertFalse(filter.apply(java.nio.file.Paths.get("src/AddedLater.java"), false));
+    assertTrue(filter.apply(java.nio.file.Paths.get("unlisted-root.txt"), false));
+    assertNotNull(ShareSelectionFilter.load(targetDir));
+    rpc.shutdown();
+  }
+
+  @Test
+  public void testDisconnectAccountLeavesActiveSessionBeforeDisconnect() throws Exception {
+    List<String> callOrder = new ArrayList<>();
+    ISarosSession session = EasyMock.createMock(ISarosSession.class);
+    ISarosSessionManager sm = EasyMock.createMock(ISarosSessionManager.class);
+    EasyMock.expect(sm.getSession()).andReturn(session).anyTimes();
+    sm.stopSession(SessionEndReason.LOCAL_USER_LEFT);
+    EasyMock.expectLastCall()
+        .andAnswer(
+            () -> {
+              callOrder.add("stopSession");
+              return null;
+            });
+    EasyMock.replay(session, sm);
+
+    SarosRpcService rpc = new SarosRpcService(new LspClientBridge(), null, new LspWorkspace(), null);
+    rpc.setSessionManager(sm);
+    assertTrue(rpc.disconnectAccount(new EmptyParams()).get().ok);
+    assertEquals(List.of("stopSession"), callOrder);
+    EasyMock.verify(sm);
+    rpc.shutdown();
+  }
+
+  @Test
+  public void testFilesCreatedPushesResourceStatesForIgnoredRootFile() throws Exception {
+    Path root = tempFolder.newFolder("ignored-root-push").toPath();
+    Path ignoredNewRoot = root.resolve("local-only.txt");
+    Files.writeString(ignoredNewRoot, "local", StandardCharsets.UTF_8);
+    ShareSelectionFilter.save(
+        root, new ShareSelectionFilter(Collections.emptySet(), Collections.emptySet(), true));
+
+    LspWorkspace ws = new LspWorkspace();
+    LspReferencePoint rp = ws.registerReferencePoint("irp", root);
+    User local = new User(new JID("alice@example.org/res"), true, true, new PreferenceStore());
+    List<ResourceStatesResponse> pushes = new ArrayList<>();
+    LspClientBridge bridge =
+        new LspClientBridge() {
+          @Override
+          public void notifyResourceStatesChanged(ResourceStatesResponse params) {
+            pushes.add(params);
+          }
+        };
+
+    ISarosSession session = EasyMock.createMock(ISarosSession.class);
+    EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
+    EasyMock.expect(session.getReferencePoints()).andReturn(Collections.singleton(rp)).anyTimes();
+    EasyMock.expect(session.getComponent(LspEditorManager.class)).andReturn(null).anyTimes();
+    ISarosSessionManager sm = EasyMock.createMock(ISarosSessionManager.class);
+    EasyMock.expect(sm.getSession()).andReturn(session).anyTimes();
+    EasyMock.replay(session, sm);
+
+    SarosRpcService rpc = new SarosRpcService(bridge, null, ws, null);
+    rpc.setSessionManager(sm);
+
+    assertTrue(
+        rpc.filesCreated(new FilesUriListParams(List.of(ignoredNewRoot.toUri().toString())))
+            .get()
+            .ok);
+    assertEquals(1, pushes.size());
+    assertTrue(pushes.get(0).excludedPaths.contains(ignoredNewRoot.toString()));
+    assertFalse(pushes.get(0).sharedPaths.contains(ignoredNewRoot.toString()));
+    rpc.shutdown();
+  }
+
+  @Test
+  public void testRemoteColorInfoOnlyPushesSessionChangedDuringActiveSession() {
+    List<ColorChangedNotification> colorEvents = new ArrayList<>();
+    List<SessionChangedNotification> sessionEvents = new ArrayList<>();
+    LspClientBridge bridge =
+        new LspClientBridge() {
+          @Override
+          public void notifyColorChanged(ColorChangedNotification notification) {
+            colorEvents.add(notification);
+          }
+
+          @Override
+          public void notifySessionChanged(SessionChangedNotification notification) {
+            sessionEvents.add(notification);
+          }
+        };
+
+    java.util.concurrent.atomic.AtomicReference<InfoManager.JidInfoListener> captured =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    IReceiver niceReceiver = EasyMock.createNiceMock(IReceiver.class);
+    EasyMock.replay(niceReceiver);
+    XMPPConnectionService connSvc = new XMPPConnectionService(null, null);
+    SubscriptionHandler subHandler = new SubscriptionHandler(connSvc);
+    XMPPContactsService contactsSvc = new XMPPContactsService(connSvc, subHandler);
+    InfoManager fakeInfoManager =
+        new InfoManager(niceReceiver, null, contactsSvc) {
+          @Override
+          public void addJidInfoListener(JidInfoListener listener) {
+            captured.set(listener);
+          }
+        };
+
+    User local = new User(new JID("alice@example.org/res"), true, true, new PreferenceStore());
+    User bob = new User(new JID("bob@example.org/Saros"), false, false, new PreferenceStore());
+    ISarosSession session = EasyMock.createMock(ISarosSession.class);
+    EasyMock.expect(session.getID()).andReturn("sess-color").anyTimes();
+    EasyMock.expect(session.isHost()).andReturn(true).anyTimes();
+    EasyMock.expect(session.hasWriteAccess()).andReturn(true).anyTimes();
+    EasyMock.expect(session.getHost()).andReturn(local).anyTimes();
+    EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
+    EasyMock.expect(session.getUsers()).andReturn(List.of(local, bob)).anyTimes();
+    EasyMock.expect(session.getReferencePoints()).andReturn(Collections.emptySet()).anyTimes();
+    EasyMock.expect(session.getComponent(LspEditorManager.class)).andReturn(null).anyTimes();
+    EasyMock.expect(session.getComponent(saros.editor.remote.UserEditorStateManager.class))
+        .andReturn(null)
+        .anyTimes();
+
+    java.util.concurrent.atomic.AtomicReference<ISarosSession> activeSession =
+        new java.util.concurrent.atomic.AtomicReference<>(null);
+    ISarosSessionManager sm = EasyMock.createMock(ISarosSessionManager.class);
+    EasyMock.expect(sm.getSession()).andAnswer(activeSession::get).anyTimes();
+    EasyMock.replay(session, sm);
+
+    SarosRpcService rpc = new SarosRpcService(bridge, null, new LspWorkspace(), null);
+    rpc.setSessionManager(sm);
+    rpc.setInfoManager(fakeInfoManager);
+
+    InfoManager.JidInfoListener listener = captured.get();
+    assertNotNull(listener);
+
+    // No active session -> color notification fires, sessionChanged does NOT
+    listener.infoChanged(new JID("bob@example.org/Saros"), "color_hex", "#11aa22");
+    assertEquals(1, colorEvents.size());
+    assertEquals("#11AA22", colorEvents.get(0).colorHex);
+    assertFalse(colorEvents.get(0).isLocal);
+    assertTrue(sessionEvents.isEmpty());
+
+    // Active session -> color notification AND sessionChanged both fire with updated color
+    activeSession.set(session);
+    listener.infoChanged(new JID("bob@example.org/Saros"), "color_hex", "#33bb44");
+    assertEquals(2, colorEvents.size());
+    assertEquals("#33BB44", colorEvents.get(1).colorHex);
+    assertEquals(1, sessionEvents.size());
+    assertNotNull(sessionEvents.get(0).session);
+    assertEquals("sess-color", sessionEvents.get(0).session.id);
+    assertEquals("#33BB44", sessionEvents.get(0).session.participants.get(1).colorHex);
+    rpc.shutdown();
+  }
+
+  @Test
+  public void testIncludeAndExcludeResourceEnforcesWriteAccess() throws Exception {
+    Path root = tempFolder.newFolder("write-access-sync").toPath();
+    Path sharedFile = root.resolve("Shared.java");
+    Path excludedFile = root.resolve("Local.java");
+    Files.writeString(sharedFile, "class Shared {}\n", StandardCharsets.UTF_8);
+    Files.writeString(excludedFile, "class Local {}\n", StandardCharsets.UTF_8);
+
+    LspReferencePoint rp = new LspReferencePoint("wa", root);
+    ShareSelectionFilter initial =
+        new ShareSelectionFilter(
+            Collections.emptySet(),
+            Collections.singleton(java.nio.file.Paths.get("Local.java")),
+            false);
+    ShareSelectionRegistry.setFilter(rp, initial);
+    ShareSelectionFilter.save(root, initial);
+
+    User local = new User(new JID("alice@example.org/res"), false, true, new PreferenceStore());
+    AtomicBoolean hasWriteAccess = new AtomicBoolean(false);
+    List<IActivity> emitted = new ArrayList<>();
+    LspEditorManager em = new LspEditorManager(null, new LspClientBridge());
+    em.addActivityListener(emitted::add);
+
+    ISarosSession session = EasyMock.createMock(ISarosSession.class);
+    EasyMock.expect(session.getID()).andReturn("sess-wa").anyTimes();
+    EasyMock.expect(session.isHost()).andReturn(false).anyTimes();
+    EasyMock.expect(session.hasWriteAccess()).andAnswer(hasWriteAccess::get).anyTimes();
+    EasyMock.expect(session.getHost()).andReturn(local).anyTimes();
+    EasyMock.expect(session.getLocalUser()).andReturn(local).anyTimes();
+    EasyMock.expect(session.getUsers()).andReturn(List.of(local)).anyTimes();
+    EasyMock.expect(session.getReferencePoints()).andReturn(Collections.singleton(rp)).anyTimes();
+    EasyMock.expect(session.getReferencePointId(rp)).andReturn("rp-wa").anyTimes();
+    EasyMock.expect(session.getComponent(LspEditorManager.class)).andReturn(em).anyTimes();
+    EasyMock.expect(session.getComponent(saros.concurrent.watchdog.ConsistencyWatchdogClient.class))
+        .andReturn(null)
+        .anyTimes();
+    EasyMock.expect(session.getConcurrentDocumentClient()).andReturn(null).anyTimes();
+
+    ShareSelectionManager ssm = new ShareSelectionManager(session, null, null);
+    ssm.addActivityListener(emitted::add);
+    EasyMock.expect(session.getComponent(ShareSelectionManager.class)).andReturn(ssm).anyTimes();
+
+    ISarosSessionManager sm = EasyMock.createMock(ISarosSessionManager.class);
+    EasyMock.expect(sm.getSession()).andReturn(session).anyTimes();
+    EasyMock.replay(session, sm);
+
+    SarosRpcService rpc = new SarosRpcService(new LspClientBridge(), null, null, null);
+    rpc.setSessionManager(sm);
+
+    // Read-only user: both includeResource and excludeResource are rejected
+    assertFalse(rpc.getSession(new EmptyParams()).get().hasWriteAccess);
+    OkResponse incDenied =
+        rpc.includeResource(new EditorUriParams(excludedFile.toUri().toString())).get();
+    OkResponse excDenied =
+        rpc.excludeResource(new EditorUriParams(sharedFile.toUri().toString())).get();
+    assertFalse(incDenied.ok);
+    assertTrue(incDenied.error.contains("Write access"));
+    assertFalse(excDenied.ok);
+    assertTrue(excDenied.error.contains("Write access"));
+    assertTrue(rp.getFile("Local.java").isIgnored());
+    assertFalse(rp.getFile("Shared.java").isIgnored());
+    assertTrue(emitted.isEmpty());
+
+    // Write-access user: both succeed and emit ShareSelectionActivity
+    hasWriteAccess.set(true);
+    local.setPermission(User.Permission.WRITE_ACCESS);
+    assertTrue(rpc.getSession(new EmptyParams()).get().hasWriteAccess);
+    assertTrue(rpc.includeResource(new EditorUriParams(excludedFile.toUri().toString())).get().ok);
+    assertFalse(rp.getFile("Local.java").isIgnored());
+    assertTrue(
+        emitted.stream()
+            .anyMatch(
+                a ->
+                    a instanceof ShareSelectionActivity
+                        && ((ShareSelectionActivity) a).getAction()
+                            == ShareSelectionActivity.Action.INCLUDE));
+
+    emitted.clear();
+    assertTrue(rpc.excludeResource(new EditorUriParams(sharedFile.toUri().toString())).get().ok);
+    assertTrue(rp.getFile("Shared.java").isIgnored());
+    assertTrue(
+        emitted.stream()
+            .anyMatch(
+                a ->
+                    a instanceof ShareSelectionActivity
+                        && ((ShareSelectionActivity) a).getAction()
+                            == ShareSelectionActivity.Action.EXCLUDE));
     rpc.shutdown();
   }
 }

@@ -101,7 +101,7 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
     return normalized.getBytes(charset);
   }
 
-  private final Project project;
+  private volatile Project project;
 
   private final EditorManager editorManager;
   private final ISarosSession session;
@@ -258,6 +258,30 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
     dispatchIncludedTree(referencePoint, target, localUser);
   }
 
+  /**
+   * Dispatches a {@link FileActivity.Type#REMOVED} activity for a locally deleted file selected for
+   * {@code PUSH} during Pre-Sync resolution.
+   */
+  public static void syncDeletedResource(
+      @NotNull ISarosSession targetSession,
+      @NotNull IntellijReferencePoint referencePoint,
+      @NotNull Path relativePath) {
+    LocalFilesystemModificationHandler handler = activeInstance;
+    if (handler == null || handler.session != targetSession || PathUtils.isEmpty(relativePath)) {
+      return;
+    }
+    IFile file = referencePoint.getFile(relativePath);
+    handler.dispatchActivity(
+        new FileActivity(
+            handler.session.getLocalUser(),
+            Type.REMOVED,
+            FileActivity.Purpose.ACTIVITY,
+            file,
+            null,
+            null,
+            null));
+  }
+
   private void dispatchIncludedTree(
       @NotNull IntellijReferencePoint referencePoint,
       @NotNull VirtualFile vf,
@@ -292,6 +316,23 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
               content,
               charsetName));
     }
+  }
+
+  /** Updates the fallback project reference after window rebinding (e.g. {@code This window}). */
+  public void updateProject(@NotNull Project newProject) {
+    this.project = newProject;
+  }
+
+  @Nullable
+  private Project resolveProject(@Nullable IResource resource) {
+    if (resource != null && resource.getReferencePoint() instanceof IntellijReferencePoint) {
+      Project rpProject = ((IntellijReferencePoint) resource.getReferencePoint()).getProject();
+      if (rpProject != null && !rpProject.isDisposed()) {
+        return rpProject;
+      }
+    }
+    Project current = this.project;
+    return (current != null && !current.isDisposed()) ? current : null;
   }
 
   /**
@@ -516,7 +557,8 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
         FILES_BEING_CREATED.remove(createdFile);
       }
 
-      if (ProjectAPI.isOpen(project, createdVirtualFile)) {
+      Project targetProject = resolveProject(createdFile);
+      if (targetProject != null && ProjectAPI.isOpen(targetProject, createdVirtualFile)) {
         setUpCreatedFileState(createdFile);
       }
     }
@@ -834,7 +876,8 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
       return;
 
     } else if (oldFolderIsShared && oldFolderWrapper.getType() == REFERENCE_POINT) {
-      if (ProjectAPI.isExcluded(project, newParent)) {
+      Project targetProject = resolveProject(oldFolderWrapper);
+      if (targetProject != null && ProjectAPI.isExcluded(targetProject, newParent)) {
         log.error(
             "Local representation of reference point "
                 + oldFolderWrapper
@@ -993,7 +1036,10 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
     boolean oldFileIsShared = oldFileWrapper != null && session.isShared(oldFileWrapper);
     boolean newFileIsShared = newParentWrapper != null && session.isShared(newParentWrapper);
 
-    boolean isOpenInTextEditor = ProjectAPI.isOpenInTextEditor(project, oldFile);
+    Project targetProject =
+        resolveProject(oldFileWrapper != null ? oldFileWrapper : newParentWrapper);
+    boolean isOpenInTextEditor =
+        targetProject != null && ProjectAPI.isOpenInTextEditor(targetProject, oldFile);
 
     Path relativePath = getRelativePath(oldBaseParent, oldFile);
 
@@ -1231,7 +1277,12 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
    * @see ProjectAPI#isExcluded(Project, VirtualFile)
    */
   private VirtualFileFilter getVirtualFileFilter() {
-    return (fileOrDir) -> ProjectAPI.isExcluded(project, fileOrDir);
+    return (fileOrDir) -> {
+      IResource resource =
+          VirtualFileConverter.convertToResource(session.getReferencePoints(), fileOrDir);
+      Project targetProject = resolveProject(resource);
+      return targetProject != null && ProjectAPI.isExcluded(targetProject, fileOrDir);
+    };
   }
 
   /**
@@ -1331,7 +1382,11 @@ public class LocalFilesystemModificationHandler extends AbstractActivityProducer
    * editor.
    */
   private void setUpMovedEditorState(@NotNull VirtualFile oldFile, @NotNull IFile newFile) {
-    Editor editor = ProjectAPI.openEditor(project, oldFile, false);
+    Project targetProject = resolveProject(newFile);
+    if (targetProject == null) {
+      return;
+    }
+    Editor editor = ProjectAPI.openEditor(targetProject, oldFile, false);
 
     if (editor == null) {
       log.debug("Ignoring non-text editor of moved file " + oldFile);

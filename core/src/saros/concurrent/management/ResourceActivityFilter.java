@@ -15,6 +15,7 @@ import saros.activities.EditorActivity;
 import saros.activities.FileActivity;
 import saros.activities.IActivity;
 import saros.activities.IResourceActivity;
+import saros.activities.ShareSelectionActivity;
 import saros.filesystem.IFile;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
@@ -258,7 +259,8 @@ class ResourceActivityFilter {
   boolean isFiltered(IActivity activity) {
 
     if (!(activity instanceof IResourceActivity)
-        || activity instanceof DeletionAcknowledgmentActivity) {
+        || activity instanceof DeletionAcknowledgmentActivity
+        || activity instanceof ShareSelectionActivity) {
 
       return false;
     }

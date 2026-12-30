@@ -379,6 +379,7 @@ public final class SarosProtocol {
     public String id;
     public String hostJid;
     public boolean isHost;
+    public boolean hasWriteAccess;
     public String localJid;
     public String localDisplayName;
     public List<ParticipantInfo> participants = new ArrayList<>();
@@ -397,7 +398,9 @@ public final class SarosProtocol {
   public static class AddFolderParams {
     public String folderPath;
     public String name;
+    public List<String> includedPaths;
     public List<String> excludedPaths;
+    public Boolean excludeUnlistedRootFiles;
 
     public AddFolderParams() {}
   }
@@ -445,7 +448,9 @@ public final class SarosProtocol {
 
   public static class SetShareFilterParams {
     public String folderPath;
+    public List<String> includedPaths;
     public List<String> excludedPaths = new ArrayList<>();
+    public Boolean excludeUnlistedRootFiles;
 
     public SetShareFilterParams() {}
   }
@@ -902,5 +907,148 @@ public final class SarosProtocol {
       this.event = event;
       this.customFile = customFile;
     }
+  }
+
+  // ---- Pre-Sync Divergence Resolution ----
+
+  public static class PreSyncEntryInfo {
+    public String relativePath;
+    public String status;
+    public long localSize;
+    public long remoteSize;
+    public List<String> openByRemoteUsers = new ArrayList<>();
+    public boolean binary;
+    public String defaultResolution;
+    public boolean localExists;
+    public boolean remoteExists;
+    public boolean canMerge;
+    public String preview;
+
+    public PreSyncEntryInfo() {}
+  }
+
+  public static class PreSyncProjectInfo {
+    public String referencePointId;
+    public String referencePointName;
+    public String localPath;
+    public boolean hasBaseline;
+    public String timelineState;
+    public boolean timelineChanged;
+    public Long serverChangesSince;
+    public int conflictCount;
+    public int localCount;
+    public int remoteCount;
+    public List<PreSyncEntryInfo> entries = new ArrayList<>();
+
+    public PreSyncProjectInfo() {}
+  }
+
+  public static class PreSyncPromptNotification {
+    public String negotiationId;
+    public String peerJid;
+    public boolean hasWriteAccess;
+    public List<PreSyncProjectInfo> projects = new ArrayList<>();
+
+    public PreSyncPromptNotification() {}
+
+    public PreSyncPromptNotification(
+        String negotiationId,
+        String peerJid,
+        boolean hasWriteAccess,
+        List<PreSyncProjectInfo> projects) {
+      this.negotiationId = negotiationId;
+      this.peerJid = peerJid;
+      this.hasWriteAccess = hasWriteAccess;
+      this.projects = projects != null ? projects : new ArrayList<>();
+    }
+  }
+
+  public static class PreSyncResolveParams {
+    public String negotiationId;
+    public String action;
+    public Map<String, Map<String, String>> resolutions;
+    public Map<String, String> newFolderMappings;
+
+    public PreSyncResolveParams() {}
+  }
+
+  // ---- Share Selection Overwrite Prompt ----
+
+  public static class OverwritePromptParams {
+    public String senderName;
+    public String senderJid;
+    public String projectName;
+    public String relativePath;
+    public String uri;
+
+    public OverwritePromptParams() {}
+
+    public OverwritePromptParams(
+        String senderName, String senderJid, String projectName, String relativePath, String uri) {
+      this.senderName = senderName;
+      this.senderJid = senderJid;
+      this.projectName = projectName;
+      this.relativePath = relativePath;
+      this.uri = uri;
+    }
+  }
+
+  public static class OverwritePromptResponse {
+    public String action;
+
+    public OverwritePromptResponse() {}
+
+    public OverwritePromptResponse(String action) {
+      this.action = action;
+    }
+  }
+
+  // ---- Pre-Sync Merge ----
+
+  public static class PreSyncMergeHunkInfo {
+    public String type;
+    public List<String> localLines = new ArrayList<>();
+    public List<String> remoteLines = new ArrayList<>();
+    public String defaultChoice;
+
+    public PreSyncMergeHunkInfo() {}
+  }
+
+  public static class PreSyncMergeItemInfo {
+    public String referencePointId;
+    public String referencePointName;
+    public String relativePath;
+    public String localPath;
+    public String localText;
+    public String remoteText;
+    public String mergedText;
+    public List<PreSyncMergeHunkInfo> hunks = new ArrayList<>();
+
+    public PreSyncMergeItemInfo() {}
+  }
+
+  public static class PreSyncMergePromptNotification {
+    public String mergeSessionId;
+    public String peerJid;
+    public List<PreSyncMergeItemInfo> items = new ArrayList<>();
+
+    public PreSyncMergePromptNotification() {}
+
+    public PreSyncMergePromptNotification(
+        String mergeSessionId, String peerJid, List<PreSyncMergeItemInfo> items) {
+      this.mergeSessionId = mergeSessionId;
+      this.peerJid = peerJid;
+      this.items = items != null ? items : new ArrayList<>();
+    }
+  }
+
+  public static class PreSyncMergeApplyParams {
+    public String mergeSessionId;
+    public String referencePointId;
+    public String relativePath;
+    public String action;
+    public String mergedContent;
+
+    public PreSyncMergeApplyParams() {}
   }
 }

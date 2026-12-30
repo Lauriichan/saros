@@ -2,7 +2,7 @@ Manifest-Version: 1.0
 Bundle-ManifestVersion: 2
 Bundle-Name: Saros Core
 Bundle-SymbolicName: saros.core
-Bundle-Version: 17.0.0
+Bundle-Version: 17.1.0
 Bundle-RequiredExecutionEnvironment: JavaSE-25
 Export-Package: com.thoughtworks.xstream,
  com.thoughtworks.xstream.annotations,
@@ -56,6 +56,7 @@ Export-Package: com.thoughtworks.xstream,
  saros.negotiation,
  saros.negotiation.additional_resource_data,
  saros.negotiation.hooks,
+ saros.negotiation.presync,
  saros.net,
  saros.net.internal,
  saros.net.stream,

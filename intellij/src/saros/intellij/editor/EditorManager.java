@@ -10,9 +10,13 @@ import com.intellij.openapi.util.Pair;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.apache.commons.lang3.StringEscapeUtils;
 import org.apache.log4j.Logger;
@@ -33,6 +37,7 @@ import saros.editor.text.TextPosition;
 import saros.editor.text.TextSelection;
 import saros.filesystem.IFile;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.IResource;
 import saros.intellij.context.SharedIDEContext;
 import saros.intellij.editor.annotations.AnnotationManager;
 import saros.intellij.eventhandler.IProjectEventHandler.ProjectEventHandlerType;
@@ -53,6 +58,7 @@ import saros.session.ISessionListener;
 import saros.session.SessionEndReason;
 import saros.session.User;
 import saros.synchronize.Blockable;
+import saros.util.PathUtils;
 
 /** Intellij implementation of the {@link IEditorManager} interface. */
 public class EditorManager extends AbstractActivityProducer implements IEditorManager {
@@ -485,6 +491,10 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
   }
 
   private void sendEditorOpenInformation(@NotNull User user, @Nullable IFile file) {
+    if (file == null || session.isShared(file)) {
+      lastLocallyActivatedFile = file;
+      hasLocallyActivatedFile = true;
+    }
     EditorActivity activateEditor = new EditorActivity(user, EditorActivity.Type.ACTIVATED, file);
 
     fireActivity(activateEditor);
@@ -725,6 +735,8 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
           unlockAllEditors();
           editorPool.clear();
           backgroundEditorPool.clear();
+          lastLocallyActivatedFile = null;
+          hasLocallyActivatedFile = false;
 
           session.removeListener(sessionListener);
           session.removeActivityProducer(EditorManager.this);
@@ -744,11 +756,14 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
   private SharedIDEContext sharedIDEContext;
 
   /* Session state */
-  private final BackgroundEditorPool backgroundEditorPool = new BackgroundEditorPool();
-  private final EditorPool editorPool = new EditorPool(backgroundEditorPool);
+  private final BackgroundEditorPool backgroundEditorPool;
+  private final EditorPool editorPool;
 
   private final SharedEditorListenerDispatch editorListenerDispatch =
       new SharedEditorListenerDispatch();
+
+  private volatile IFile lastLocallyActivatedFile;
+  private volatile boolean hasLocallyActivatedFile;
 
   private boolean hasWriteAccess;
   // FIXME why is this never assigned? Either assign or remove flag
@@ -760,6 +775,19 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
 
     sessionManager.addSessionLifecycleListener(sessionLifecycleListener);
     this.fileReplacementInProgressObservable = fileReplacementInProgressObservable;
+    this.backgroundEditorPool = new BackgroundEditorPool();
+    this.editorPool = new EditorPool(this.backgroundEditorPool);
+  }
+
+  /** Package-private constructor for headless unit tests without an IntelliJ Application. */
+  EditorManager(
+      @NotNull ISarosSession session,
+      @NotNull FileReplacementInProgressObservable fileReplacementInProgressObservable,
+      boolean headlessForTest) {
+    this.session = session;
+    this.fileReplacementInProgressObservable = fileReplacementInProgressObservable;
+    this.backgroundEditorPool = null;
+    this.editorPool = null;
   }
 
   @Override
@@ -826,6 +854,58 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
     backgroundEditorPool.dropBackgroundEditor(file);
   }
 
+  /**
+   * Returns whether {@code candidate} matches {@code target} (exact file match or descendant under
+   * a folder in the same reference point).
+   */
+  public static boolean matchesResource(@NotNull IFile candidate, @NotNull IResource target) {
+    IReferencePoint targetRefPoint = target.getReferencePoint();
+    if (targetRefPoint == null || !targetRefPoint.equals(candidate.getReferencePoint())) {
+      return false;
+    }
+    Path candidateRaw = candidate.getReferencePointRelativePath();
+    Path targetRaw = target.getReferencePointRelativePath();
+    if (candidateRaw == null || targetRaw == null) {
+      return false;
+    }
+    Path candidateRel = PathUtils.normalize(candidateRaw);
+    Path targetRel = PathUtils.normalize(targetRaw);
+    if (target.getType() == IResource.Type.FILE) {
+      return candidateRel.equals(targetRel);
+    }
+    if (target.getType() == IResource.Type.FOLDER) {
+      return PathUtils.isEmpty(targetRel) || candidateRel.startsWith(targetRel);
+    }
+    return false;
+  }
+
+  /**
+   * Detaches all open editor mappings matching {@code resource} (exact file or descendant under a
+   * folder) from the editor pool and unlocks their documents without closing their editor tabs.
+   *
+   * <p>Must be called on the EDT.
+   *
+   * @param resource the excluded file or folder
+   * @return the detached files
+   */
+  @NotNull
+  public List<IFile> detachResource(@NotNull IResource resource) {
+    List<IFile> detached = new ArrayList<>();
+    for (IFile file : new ArrayList<>(editorPool.getFiles())) {
+      if (!matchesResource(file, resource)) {
+        continue;
+      }
+      Document document = editorPool.getDocument(file);
+      if (document != null && !document.isWritable()) {
+        document.setReadOnly(false);
+      }
+      editorPool.removeEditor(file);
+      removeBackgroundEditorForFile(file);
+      detached.add(file);
+    }
+    return detached;
+  }
+
   EditorPool getEditorPool() {
     return editorPool;
   }
@@ -850,12 +930,25 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
    * @param file the file that the editor is currently editing or <code>null</code> if the local
    *     user has no editor open.
    */
-  void generateEditorActivated(IFile file) {
-    if (file == null || session.isShared(file)) {
+  void generateEditorActivated(@Nullable IFile file) {
+    if (session != null && (file == null || session.isShared(file))) {
+      lastLocallyActivatedFile = file;
+      hasLocallyActivatedFile = true;
       editorListenerDispatch.editorActivated(session.getLocalUser(), file);
 
       fireActivity(new EditorActivity(session.getLocalUser(), EditorActivity.Type.ACTIVATED, file));
     }
+  }
+
+  /**
+   * Emits {@link EditorActivity.Type#ACTIVATED} only if {@code file} differs from the last locally
+   * activated editor (including {@code null} for no active shared text editor).
+   */
+  void ensureLocallyActivated(@Nullable IFile file) {
+    if (hasLocallyActivatedFile && Objects.equals(lastLocallyActivatedFile, file)) {
+      return;
+    }
+    generateEditorActivated(file);
   }
 
   /**
@@ -866,6 +959,10 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
    */
   void generateEditorClosed(@NotNull IFile file) {
     if (session.isShared(file)) {
+      if (hasLocallyActivatedFile && Objects.equals(lastLocallyActivatedFile, file)) {
+        lastLocallyActivatedFile = null;
+        hasLocallyActivatedFile = false;
+      }
       editorListenerDispatch.editorClosed(session.getLocalUser(), file);
 
       fireActivity(new EditorActivity(session.getLocalUser(), EditorActivity.Type.CLOSED, file));
@@ -891,6 +988,10 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
   public void generateSelection(IFile file, Editor editor, int startOffset, int endOffset) {
 
     if (editor != null) {
+      if (file != null && session.isShared(file)) {
+        ensureLocallyActivated(file);
+      }
+
       User localUser = session.getLocalUser();
 
       TextSelection selection =
@@ -1006,6 +1107,10 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
       }
 
       return;
+    }
+
+    if (session.isShared(file)) {
+      ensureLocallyActivated(file);
     }
 
     fireActivity(textEdit);

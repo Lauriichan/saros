@@ -110,6 +110,7 @@ export interface SessionInfo {
   id: string;
   hostJid: string;
   isHost: boolean;
+  hasWriteAccess?: boolean;
   localJid: string;
   localDisplayName: string;
   participants: ParticipantInfo[];
@@ -162,7 +163,7 @@ export interface ColorChangedEvent {
 }
 
 export interface SessionChangedEvent {
-  session: SessionInfo | null;
+  session?: SessionInfo | null;
 }
 
 export interface IncomingInviteEvent {
@@ -174,6 +175,21 @@ export interface IncomingInviteEvent {
 export interface SelectionFilterParams {
   included: string[];
   excluded: string[];
+  excludeUnlistedRootFiles?: boolean;
+}
+
+export interface SetShareFilterParams {
+  folderPath: string;
+  excludedPaths: string[];
+  includedPaths?: string[];
+  excludeUnlistedRootFiles?: boolean;
+}
+
+export interface AddFolderParams {
+  folderPath: string;
+  name?: string;
+  excludedPaths?: string[];
+  includedPaths?: string[];
   excludeUnlistedRootFiles?: boolean;
 }
 
@@ -240,6 +256,119 @@ export interface RemoteViewportEvent {
 export interface RemoteEditorActivityEvent {
   userJid: string;
   uri: string | null;
-  action: 'OPENED' | 'ACTIVATED' | 'CLOSED';
+  action:
+    | 'OPENED'
+    | 'ACTIVATED'
+    | 'CLOSED'
+    | 'DELETED'
+    | 'FOLDER_DELETED'
+    | 'EXCLUDED'
+    | 'FOLDER_EXCLUDED'
+    | 'INCLUDED'
+    | 'FOLDER_INCLUDED';
   follow: boolean;
+}
+
+export interface OverwritePromptParams {
+  senderName: string;
+  senderJid: string;
+  projectName: string;
+  relativePath: string;
+  uri: string;
+}
+
+export interface OverwritePromptResponse {
+  action: 'ok' | 'backup';
+}
+
+export type FileSyncStatus =
+  | 'IDENTICAL'
+  | 'REMOTE_ONLY_CHANGED'
+  | 'LOCAL_ONLY_CHANGED'
+  | 'CONFLICT'
+  | 'MODIFIED'
+  | 'LOCAL_ONLY'
+  | 'REMOTE_ONLY';
+
+export type FileSyncResolution = 'PULL' | 'PUSH' | 'EXCLUDE_LOCAL' | 'MERGE';
+
+export type PreSyncTimelineState =
+  | 'NONE'
+  | 'UP_TO_DATE'
+  | 'FAST_FORWARD_LOCAL_AHEAD'
+  | 'REMOTE_AHEAD'
+  | 'DIVERGED';
+
+export interface PreSyncEntryInfo {
+  relativePath: string;
+  status: FileSyncStatus;
+  localSize: number;
+  remoteSize: number;
+  openByRemoteUsers: string[];
+  binary: boolean;
+  defaultResolution: FileSyncResolution;
+  localExists: boolean;
+  remoteExists: boolean;
+  canMerge?: boolean;
+  preview?: string | null;
+}
+
+export interface PreSyncProjectInfo {
+  referencePointId: string;
+  referencePointName: string;
+  localPath: string;
+  hasBaseline: boolean;
+  timelineState: PreSyncTimelineState;
+  timelineChanged: boolean;
+  serverChangesSince?: number | null;
+  conflictCount: number;
+  localCount: number;
+  remoteCount: number;
+  entries: PreSyncEntryInfo[];
+}
+
+export interface PreSyncPromptEvent {
+  negotiationId: string;
+  peerJid: string;
+  hasWriteAccess: boolean;
+  projects: PreSyncProjectInfo[];
+}
+
+export interface PreSyncResolveParams {
+  negotiationId: string;
+  action: 'APPLY' | 'CHECKOUT_NEW_FOLDER' | 'CANCEL';
+  resolutions?: Record<string, Record<string, FileSyncResolution>>;
+  newFolderMappings?: Record<string, string>;
+}
+
+export interface PreSyncMergeHunkInfo {
+  type: 'EQUAL' | 'DIFF';
+  localLines: string[];
+  remoteLines: string[];
+  defaultChoice?: 'LOCAL' | 'REMOTE' | 'BOTH' | null;
+}
+
+export interface PreSyncMergeItemInfo {
+  referencePointId: string;
+  referencePointName: string;
+  relativePath: string;
+  localPath: string;
+  localText: string;
+  remoteText: string;
+  mergedText: string;
+  hunks: PreSyncMergeHunkInfo[];
+}
+
+export interface PreSyncMergePromptEvent {
+  mergeSessionId: string;
+  peerJid: string;
+  items: PreSyncMergeItemInfo[];
+}
+
+export interface PreSyncMergeApplyParams {
+  mergeSessionId: string;
+  referencePointId: string;
+  relativePath: string;
+  action: 'APPLY' | 'CANCEL';
+  mergedContent?: string;
 }

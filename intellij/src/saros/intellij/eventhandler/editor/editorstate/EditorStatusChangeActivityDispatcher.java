@@ -1,5 +1,7 @@
 package saros.intellij.eventhandler.editor.editorstate;
 
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.fileEditor.FileEditor;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.fileEditor.FileEditorManagerEvent;
@@ -7,10 +9,15 @@ import com.intellij.openapi.fileEditor.FileEditorManagerListener;
 import com.intellij.openapi.fileEditor.TextEditor;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.wm.WindowManager;
 import com.intellij.util.messages.MessageBusConnection;
+import java.awt.Window;
+import java.awt.event.WindowEvent;
+import java.awt.event.WindowFocusListener;
 import org.jetbrains.annotations.NotNull;
 import saros.intellij.editor.LocalEditorHandler;
 import saros.intellij.editor.ProjectAPI;
+import saros.intellij.runtime.EDTExecutor;
 
 /**
  * Dispatches matching editor activities when an editor for a shared file is opened/selected or
@@ -23,6 +30,23 @@ import saros.intellij.editor.ProjectAPI;
 public class EditorStatusChangeActivityDispatcher extends AbstractLocalEditorStatusChangeHandler {
 
   private final LocalEditorHandler localEditorHandler;
+  private Window trackedWindow;
+
+  private final WindowFocusListener windowFocusListener =
+      new WindowFocusListener() {
+        @Override
+        public void windowGainedFocus(WindowEvent e) {
+          if (!isEnabled() || project.isDisposed()) {
+            return;
+          }
+          handleWindowGainedFocus();
+        }
+
+        @Override
+        public void windowLostFocus(WindowEvent e) {
+          // NOP
+        }
+      };
 
   private final FileEditorManagerListener fileEditorManagerListener =
       new FileEditorManagerListener() {
@@ -80,6 +104,56 @@ public class EditorStatusChangeActivityDispatcher extends AbstractLocalEditorSta
     if (newEditor == null || newEditor instanceof TextEditor) {
       localEditorHandler.activateEditor(event.getNewFile());
     }
+  }
+
+  private void handleWindowGainedFocus() {
+    FileEditor selectedEditor = FileEditorManager.getInstance(project).getSelectedEditor();
+    if (selectedEditor instanceof TextEditor) {
+      localEditorHandler.activateEditorIfChanged(selectedEditor.getFile());
+    } else {
+      localEditorHandler.activateEditorIfChanged(null);
+    }
+  }
+
+  private static void runOnEdt(@NotNull Runnable runnable) {
+    if (ApplicationManager.getApplication().isDispatchThread()) {
+      runnable.run();
+    } else {
+      EDTExecutor.invokeLater(runnable, ModalityState.any());
+    }
+  }
+
+  @Override
+  protected void onEnabled() {
+    runOnEdt(
+        () -> {
+          if (!isEnabled() || project.isDisposed()) {
+            return;
+          }
+          Window frame = WindowManager.getInstance().getFrame(project);
+          if (frame == null) {
+            return;
+          }
+          if (trackedWindow != null && trackedWindow != frame) {
+            trackedWindow.removeWindowFocusListener(windowFocusListener);
+          }
+          if (trackedWindow != frame) {
+            frame.addWindowFocusListener(windowFocusListener);
+            trackedWindow = frame;
+          }
+        });
+  }
+
+  @Override
+  protected void onDisabled() {
+    runOnEdt(
+        () -> {
+          Window window = trackedWindow;
+          trackedWindow = null;
+          if (window != null) {
+            window.removeWindowFocusListener(windowFocusListener);
+          }
+        });
   }
 
   @Override

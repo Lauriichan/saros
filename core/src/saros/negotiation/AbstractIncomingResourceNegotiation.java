@@ -1,13 +1,19 @@
 package saros.negotiation;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.Set;
 import java.util.concurrent.Future;
+import org.apache.commons.io.IOUtils;
 import org.apache.log4j.Logger;
 import org.jivesoftware.smack.packet.Packet;
 import saros.communication.extensions.ResourceNegotiationMissingFilesExtension;
@@ -20,6 +26,7 @@ import saros.filesystem.IFolder;
 import saros.filesystem.IReferencePoint;
 import saros.filesystem.IResource;
 import saros.filesystem.IWorkspace;
+import saros.filesystem.LocalBackupUtil;
 import saros.filesystem.ShareSelectionFilter;
 import saros.filesystem.ShareSelectionRegistry;
 import saros.filesystem.checksum.IChecksumCache;
@@ -27,6 +34,10 @@ import saros.util.PathUtils;
 import saros.monitoring.IProgressMonitor;
 import saros.monitoring.SubProgressMonitor;
 import saros.negotiation.NegotiationTools.CancelOption;
+import saros.negotiation.presync.LocalSyncStateStore;
+import saros.negotiation.presync.PreSyncMergeItem;
+import saros.negotiation.presync.PreSyncPlan;
+import saros.negotiation.presync.PreSyncPlanner;
 import saros.net.IReceiver;
 import saros.net.ITransmitter;
 import saros.net.PacketCollector;
@@ -61,6 +72,14 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
   private PacketCollector startActivityQueuingRequestCollector;
 
   protected Future<XMPPFileTransferRequest> expectedTransfer;
+
+  private Map<String, PreSyncPlan> preSyncPlans;
+
+  private Map<String, LocalSyncStateStore.Binding> syncStateBindings;
+
+  private LocalSyncStateStore syncStateStore;
+
+  private final List<PreSyncMergeItem> pendingMergeItems = new ArrayList<>();
 
   public AbstractIncomingResourceNegotiation(
       final JID peer, //
@@ -125,6 +144,12 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
     try {
       checkCancellation(CancelOption.NOTIFY_PEER);
       setup(monitor);
+
+      pendingMergeItems.clear();
+      applyExcludeLocalPlans(referencePointMapping);
+
+      Map<String, Map<Path, byte[]>> localMergeSnapshots =
+          captureLocalMergeSnapshots(referencePointMapping);
 
       List<FileList> missingFiles =
           synchronizeReferencePointStructures(
@@ -194,6 +219,9 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
 
         session.addSharedReferencePoint(referencePoint, referencePointID);
       }
+
+      collectPendingMergeItems(referencePointMapping, localMergeSnapshots);
+      persistInitialSyncState(referencePointMapping);
     } catch (Exception e) {
       exception = e;
     } finally {
@@ -278,6 +306,176 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
    */
   public ResourceNegotiationData getResourceNegotiationData(final String id) {
     return resourceNegotiationData.get(id);
+  }
+
+  /** Optional per-reference-point Pre-Sync resolution plans (default {@code null}). */
+  public void setPreSyncPlans(Map<String, PreSyncPlan> preSyncPlans) {
+    this.preSyncPlans = preSyncPlans == null ? null : new HashMap<>(preSyncPlans);
+  }
+
+  /** Optional per-reference-point local sync-state bindings (default {@code null}). */
+  public void setSyncStateBindings(Map<String, LocalSyncStateStore.Binding> syncStateBindings) {
+    this.syncStateBindings = syncStateBindings == null ? null : new HashMap<>(syncStateBindings);
+  }
+
+  /** Optional override store for sync-state persistence (defaults to default instance). */
+  public void setSyncStateStore(LocalSyncStateStore syncStateStore) {
+    this.syncStateStore = syncStateStore;
+  }
+
+  /**
+   * Returns snapshots of files marked {@link saros.negotiation.presync.FileSyncResolution#MERGE}
+   * whose local and transferred remote bytes differ.
+   */
+  public List<PreSyncMergeItem> getPendingMergeItems() {
+    return Collections.unmodifiableList(new ArrayList<>(pendingMergeItems));
+  }
+
+  private Map<String, Map<Path, byte[]>> captureLocalMergeSnapshots(
+      Map<String, IReferencePoint> referencePointMapping) {
+    if (preSyncPlans == null || preSyncPlans.isEmpty()) {
+      return Collections.emptyMap();
+    }
+    Map<String, Map<Path, byte[]>> snapshots = new HashMap<>();
+    for (Entry<String, IReferencePoint> entry : referencePointMapping.entrySet()) {
+      String id = entry.getKey();
+      PreSyncPlan plan = getPreSyncPlan(id);
+      if (plan == null || plan.getMergePaths().isEmpty()) {
+        continue;
+      }
+      IReferencePoint refPoint = entry.getValue();
+      LocalSyncStateStore.Binding binding =
+          syncStateBindings == null ? null : syncStateBindings.get(id);
+      Path rootPath = binding == null ? null : binding.getLocalRootPath();
+      Map<Path, byte[]> fileBytes = new HashMap<>();
+      for (Path relPath : plan.getMergePaths()) {
+        byte[] bytes = readFileBytes(refPoint, rootPath, relPath);
+        if (bytes != null) {
+          fileBytes.put(relPath, bytes);
+        }
+      }
+      if (!fileBytes.isEmpty()) {
+        snapshots.put(id, fileBytes);
+      }
+    }
+    return snapshots;
+  }
+
+  private void collectPendingMergeItems(
+      Map<String, IReferencePoint> referencePointMapping,
+      Map<String, Map<Path, byte[]>> localMergeSnapshots) {
+    if (localMergeSnapshots == null || localMergeSnapshots.isEmpty()) {
+      return;
+    }
+    for (Entry<String, Map<Path, byte[]>> entry : localMergeSnapshots.entrySet()) {
+      String id = entry.getKey();
+      IReferencePoint refPoint = referencePointMapping.get(id);
+      if (refPoint == null) {
+        continue;
+      }
+      LocalSyncStateStore.Binding binding =
+          syncStateBindings == null ? null : syncStateBindings.get(id);
+      Path rootPath = binding == null ? null : binding.getLocalRootPath();
+      for (Entry<Path, byte[]> fileEntry : entry.getValue().entrySet()) {
+        Path relPath = fileEntry.getKey();
+        byte[] localBytes = fileEntry.getValue();
+        byte[] remoteBytes = readFileBytes(refPoint, rootPath, relPath);
+        if (remoteBytes == null || !LocalBackupUtil.contentDiffers(localBytes, remoteBytes)) {
+          continue;
+        }
+        pendingMergeItems.add(
+            new PreSyncMergeItem(id, refPoint, rootPath, relPath, localBytes, remoteBytes));
+      }
+    }
+  }
+
+  private static byte[] readFileBytes(IReferencePoint refPoint, Path rootPath, Path relPath) {
+    if (rootPath != null) {
+      Path abs = rootPath.resolve(relPath);
+      if (Files.isRegularFile(abs)) {
+        try {
+          return Files.readAllBytes(abs);
+        } catch (IOException e) {
+          log.warn("Could not read merge snapshot from " + abs + ": " + e.getMessage());
+          return null;
+        }
+      }
+    }
+    if (refPoint != null) {
+      saros.filesystem.IFile file = refPoint.getFile(relPath);
+      if (file != null && file.exists()) {
+        InputStream in = null;
+        try {
+          in = file.getContents();
+          return IOUtils.toByteArray(in);
+        } catch (IOException e) {
+          log.warn("Could not read merge snapshot from " + file + ": " + e.getMessage());
+          return null;
+        } finally {
+          IOUtils.closeQuietly(in);
+        }
+      }
+    }
+    return null;
+  }
+
+  private LocalSyncStateStore effectiveSyncStateStore() {
+    return syncStateStore != null ? syncStateStore : LocalSyncStateStore.getDefaultInstance();
+  }
+
+  private PreSyncPlan getPreSyncPlan(String referencePointId) {
+    return preSyncPlans == null ? null : preSyncPlans.get(referencePointId);
+  }
+
+  private void applyExcludeLocalPlans(Map<String, IReferencePoint> referencePointMapping) {
+    if (preSyncPlans == null || preSyncPlans.isEmpty()) {
+      return;
+    }
+    for (Entry<String, IReferencePoint> entry : referencePointMapping.entrySet()) {
+      String id = entry.getKey();
+      PreSyncPlan plan = getPreSyncPlan(id);
+      if (plan == null || plan.getExcludeLocalPaths().isEmpty()) {
+        continue;
+      }
+      IReferencePoint refPoint = entry.getValue();
+      LocalSyncStateStore.Binding binding =
+          syncStateBindings == null ? null : syncStateBindings.get(id);
+      Path rootPath = binding == null ? null : binding.getLocalRootPath();
+      for (Path relPath : plan.getExcludeLocalPaths()) {
+        ShareSelectionRegistry.excludeResource(refPoint, rootPath, relPath);
+      }
+    }
+  }
+
+  private void persistInitialSyncState(Map<String, IReferencePoint> referencePointMapping) {
+    if (syncStateBindings == null || syncStateBindings.isEmpty()) {
+      return;
+    }
+    LocalSyncStateStore store = effectiveSyncStateStore();
+    for (Entry<String, IReferencePoint> entry : referencePointMapping.entrySet()) {
+      String id = entry.getKey();
+      IReferencePoint refPoint = entry.getValue();
+      LocalSyncStateStore.Binding binding = syncStateBindings.get(id);
+      if (binding == null) {
+        continue;
+      }
+      PreSyncPlan plan = getPreSyncPlan(id);
+      Set<Path> skipPaths = new HashSet<>();
+      if (plan != null) {
+        skipPaths.addAll(plan.getPushPaths());
+        skipPaths.addAll(plan.getExcludeLocalPaths());
+      }
+      ShareSelectionFilter filter = ShareSelectionRegistry.getFilter(refPoint);
+      Map<String, LocalSyncStateStore.StoredChecksum> checksums =
+          PreSyncPlanner.computeSnapshotChecksums(
+              refPoint, binding.getLocalRootPath(), filter, skipPaths);
+      LocalSyncStateStore.SyncStateSnapshot existing = store.load(binding);
+      store.save(
+          binding,
+          new LocalSyncStateStore.SyncStateSnapshot(
+              checksums, existing.getLastSyncedEventId(), existing.getLastSyncedAuditGeneration()));
+      store.registerBinding(refPoint, binding);
+    }
   }
 
   @Override
@@ -436,6 +634,13 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
       final IReferencePoint referencePoint = entry.getValue();
 
       final FileListDiff diff = diffs.get(id);
+      final PreSyncPlan plan = getPreSyncPlan(id);
+      final Set<String> protectedPaths = new HashSet<>();
+      final Set<String> protectedDirs = new HashSet<>();
+      if (plan != null) {
+        collectProtectedPaths(plan.getPushPaths(), protectedPaths, protectedDirs);
+        collectProtectedPaths(plan.getExcludeLocalPaths(), protectedPaths, protectedDirs);
+      }
 
       final List<String> resourcesToDelete =
           new ArrayList<String>(diff.getRemovedFiles().size() + diff.getRemovedFolders().size());
@@ -446,6 +651,9 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
       Collections.sort(resourcesToDelete, Collections.reverseOrder());
 
       for (final String path : resourcesToDelete) {
+        if (isProtectedPath(path, protectedPaths, protectedDirs)) {
+          continue;
+        }
         final IResource resource = getResource(referencePoint, path);
 
         if (resource.exists()) {
@@ -471,6 +679,9 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
 
       missingFiles.addAll(diff.getAddedFiles());
       missingFiles.addAll(diff.getAlteredFiles());
+      if (!protectedPaths.isEmpty()) {
+        missingFiles.removeIf(path -> isProtectedPath(path, protectedPaths, protectedDirs));
+      }
 
       log.debug(this + " : " + missingFiles.size() + " file(s) must be synchronized");
 
@@ -544,6 +755,46 @@ public abstract class AbstractIncomingResourceNegotiation extends ResourceNegoti
   protected IResource getResource(IReferencePoint referencePoint, String path) {
     if (path.endsWith(FileList.DIR_SEPARATOR)) return referencePoint.getFolder(path);
     else return referencePoint.getFile(path);
+  }
+
+  private static void collectProtectedPaths(
+      Set<Path> paths, Set<String> protectedPaths, Set<String> protectedDirs) {
+    for (Path path : paths) {
+      String portable = PathUtils.toPortableString(path);
+      if (portable.isEmpty()) {
+        continue;
+      }
+      protectedPaths.add(portable);
+      Path parent = path.normalize().getParent();
+      while (parent != null && !PathUtils.isEmpty(parent)) {
+        String parentPortable = PathUtils.toPortableString(parent);
+        if (!parentPortable.isEmpty()) {
+          protectedDirs.add(
+              parentPortable.endsWith(FileList.DIR_SEPARATOR)
+                  ? parentPortable
+                  : parentPortable + FileList.DIR_SEPARATOR);
+        }
+        parent = parent.getParent();
+      }
+    }
+  }
+
+  private static boolean isProtectedPath(
+      String path, Set<String> protectedPaths, Set<String> protectedDirs) {
+    if (protectedPaths.isEmpty()) {
+      return false;
+    }
+    String normalized =
+        path.endsWith(FileList.DIR_SEPARATOR) ? path.substring(0, path.length() - 1) : path;
+    if (protectedPaths.contains(normalized) || protectedDirs.contains(path)) {
+      return true;
+    }
+    for (String protectedEntry : protectedPaths) {
+      if (normalized.startsWith(protectedEntry + FileList.DIR_SEPARATOR)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override

@@ -69,6 +69,9 @@ public class LocalTextSelectionChangeHandler implements IProjectEventHandler {
   // TODO handle TextRange.EMPTY_RANGE separately? Could represent no valid selection for editor
   private void handleTextSelectionChanged(SelectionEvent event) {
     Editor editor = event.getEditor();
+    if (editor.getProject() != null && !project.equals(editor.getProject())) {
+      return;
+    }
     IFile file = editorManager.getFileForOpenEditor(editor.getDocument());
 
     if (file == null) {

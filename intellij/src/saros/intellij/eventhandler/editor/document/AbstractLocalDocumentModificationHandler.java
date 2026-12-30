@@ -15,6 +15,7 @@ import saros.filesystem.IReferencePoint;
 import saros.intellij.editor.DocumentAPI;
 import saros.intellij.editor.EditorManager;
 import saros.intellij.eventhandler.IProjectEventHandler;
+import saros.intellij.filesystem.IntellijReferencePoint;
 import saros.intellij.filesystem.VirtualFileConverter;
 import saros.session.ISarosSession;
 
@@ -118,7 +119,7 @@ public abstract class AbstractLocalDocumentModificationHandler implements IProje
     IFile file = editorManager.getFileForOpenEditor(document);
 
     if (file != null) {
-      return file;
+      return belongsToThisProject(file) ? file : null;
     }
 
     VirtualFile virtualFile = DocumentAPI.getVirtualFile(document);
@@ -147,6 +148,13 @@ public abstract class AbstractLocalDocumentModificationHandler implements IProje
       return null;
     }
 
-    return file;
+    return belongsToThisProject(file) ? file : null;
+  }
+
+  private boolean belongsToThisProject(@NotNull IFile file) {
+    if (file.getReferencePoint() instanceof IntellijReferencePoint) {
+      return project.equals(((IntellijReferencePoint) file.getReferencePoint()).getProject());
+    }
+    return true;
   }
 }

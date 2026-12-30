@@ -6,10 +6,12 @@ import org.apache.log4j.Logger;
 import saros.activities.ChecksumActivity;
 import saros.activities.IActivity;
 import saros.activities.JupiterActivity;
+import saros.activities.ShareSelectionActivity;
 import saros.activities.TextEditActivity;
 import saros.concurrent.jupiter.Operation;
 import saros.concurrent.jupiter.TransformationException;
 import saros.filesystem.IFile;
+import saros.filesystem.IResource;
 import saros.repackaged.picocontainer.Startable;
 import saros.session.ISarosSession;
 
@@ -79,6 +81,10 @@ public class ConcurrentDocumentClient implements Startable {
       // Create Jupiter specific checksum
       return jupiterClient.withTimestamp(checksumActivity);
 
+    } else if (activity instanceof ShareSelectionActivity) {
+      jupiterClient.resetResource(((ShareSelectionActivity) activity).getResource());
+      return activity;
+
     } else {
       resourceActivityFilter.handleFileDeletion(activity);
       resourceActivityFilter.handleFileCreation(activity);
@@ -122,6 +128,9 @@ public class ConcurrentDocumentClient implements Startable {
 
       } else if (activity instanceof ChecksumActivity) {
         activities.add(receiveChecksum((ChecksumActivity) activity));
+      } else if (activity instanceof ShareSelectionActivity) {
+        jupiterClient.resetResource(((ShareSelectionActivity) activity).getResource());
+        activities.add(activity);
       } else {
         activities.add(activity);
       }
@@ -191,6 +200,11 @@ public class ConcurrentDocumentClient implements Startable {
   public synchronized void reset(IFile file) {
     log.debug("Resetting jupiter client for " + file);
     jupiterClient.reset(file);
+  }
+
+  public synchronized void resetResource(IResource resource) {
+    log.debug("Resetting jupiter client for resource " + resource);
+    jupiterClient.resetResource(resource);
   }
 
   public boolean isCurrent(ChecksumActivity checksumActivity) {

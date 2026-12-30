@@ -564,22 +564,44 @@ export class IncomingResourcesPanel {
       const filters = {};
       currentRows.forEach((r) => {
         mappings[r.id] = r.targetPath || '';
+        const included = [];
+        const excluded = [];
         const fileMap = projectFileState.get(r.id);
         if (fileMap && fileMap.size > 0) {
-          const included = [];
-          const excluded = [];
+          const topGroups = new Map();
           fileMap.forEach((checked, relPath) => {
-            if (checked) included.push(relPath);
-            else excluded.push(relPath);
+            const slashIdx = relPath.indexOf('/');
+            if (slashIdx === -1) {
+              if (checked) included.push(relPath);
+              else excluded.push(relPath);
+            } else {
+              const top = relPath.slice(0, slashIdx);
+              let group = topGroups.get(top);
+              if (!group) {
+                group = { hasChecked: false, unchecked: [] };
+                topGroups.set(top, group);
+              }
+              if (checked) {
+                group.hasChecked = true;
+              } else {
+                group.unchecked.push(relPath);
+              }
+            }
           });
-          if (excluded.length > 0) {
-            filters[r.id] = {
-              included,
-              excluded,
-              excludeUnlistedRootFiles: true,
-            };
-          }
+          topGroups.forEach((group, top) => {
+            if (group.hasChecked) {
+              included.push(top);
+              group.unchecked.forEach((p) => excluded.push(p));
+            } else {
+              excluded.push(top);
+            }
+          });
         }
+        filters[r.id] = {
+          included,
+          excluded,
+          excludeUnlistedRootFiles: true,
+        };
       });
       vscode.postMessage({ command: 'accept', mappings, filters });
     });

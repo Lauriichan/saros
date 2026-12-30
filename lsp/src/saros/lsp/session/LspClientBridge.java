@@ -1,5 +1,6 @@
 package saros.lsp.session;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.lsp4j.MessageParams;
 import org.eclipse.lsp4j.MessageType;
@@ -12,6 +13,10 @@ import saros.lsp.protocol.SarosProtocol.FileTransferStatusNotification;
 import saros.lsp.protocol.SarosProtocol.IncomingFileTransferNotification;
 import saros.lsp.protocol.SarosProtocol.IncomingInviteNotification;
 import saros.lsp.protocol.SarosProtocol.IncomingResourcesNotification;
+import saros.lsp.protocol.SarosProtocol.OverwritePromptParams;
+import saros.lsp.protocol.SarosProtocol.OverwritePromptResponse;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergePromptNotification;
+import saros.lsp.protocol.SarosProtocol.PreSyncPromptNotification;
 import saros.lsp.protocol.SarosProtocol.RemoteEditNotification;
 import saros.lsp.protocol.SarosProtocol.RemoteEditorActivityNotification;
 import saros.lsp.protocol.SarosProtocol.RemoteSelectionNotification;
@@ -138,6 +143,35 @@ public class LspClientBridge {
     ISarosLanguageClient c = clientRef.get();
     if (c != null && states != null) {
       c.resourceStatesChanged(states);
+    }
+  }
+
+  public void notifyPreSyncPrompt(PreSyncPromptNotification notification) {
+    ISarosLanguageClient c = clientRef.get();
+    if (c != null && notification != null) {
+      c.preSyncPrompt(notification);
+    }
+  }
+
+  public void notifyPreSyncMergePrompt(PreSyncMergePromptNotification notification) {
+    ISarosLanguageClient c = clientRef.get();
+    if (c != null && notification != null) {
+      c.preSyncMergePrompt(notification);
+    }
+  }
+
+  public CompletableFuture<OverwritePromptResponse> promptOverwrite(OverwritePromptParams params) {
+    ISarosLanguageClient c = clientRef.get();
+    if (c == null) {
+      return CompletableFuture.completedFuture(new OverwritePromptResponse("backup"));
+    }
+    try {
+      CompletableFuture<OverwritePromptResponse> future = c.promptOverwrite(params);
+      return future != null
+          ? future
+          : CompletableFuture.completedFuture(new OverwritePromptResponse("backup"));
+    } catch (RuntimeException e) {
+      return CompletableFuture.completedFuture(new OverwritePromptResponse("backup"));
     }
   }
 

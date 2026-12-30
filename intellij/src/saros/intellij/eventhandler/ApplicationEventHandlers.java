@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Set;
 import org.jetbrains.annotations.NotNull;
 import saros.intellij.eventhandler.IApplicationEventHandler.ApplicationEventHandlerType;
+import saros.intellij.eventhandler.filesystem.LocalFilesystemModificationHandler;
 
 /**
  * A data holder class containing all application specific event handlers needed during a session.
@@ -73,6 +74,17 @@ public class ApplicationEventHandlers {
       handler.setEnabled(enabled);
 
       assert handler.isEnabled() == enabled : handler + " was not set to enabled=" + enabled;
+    }
+  }
+
+  /** Updates the active project reference on any project-aware application handlers. */
+  public void updateProject(@NotNull Project newProject) {
+    for (Set<IApplicationEventHandler> eventHandlers : handlers.values()) {
+      for (IApplicationEventHandler handler : eventHandlers) {
+        if (handler instanceof LocalFilesystemModificationHandler) {
+          ((LocalFilesystemModificationHandler) handler).updateProject(newProject);
+        }
+      }
     }
   }
 }

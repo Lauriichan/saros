@@ -265,7 +265,7 @@ public class JoinSessionWizard extends Wizard {
     ThreadUtils.runSafeAsync(
         "CancelJoinSessionWizard",
         log,
-        () -> negotiation.localCancel("Invitation declined by user", CancelOption.NOTIFY_PEER));
+        () -> negotiation.localCancel(null, CancelOption.NOTIFY_PEER));
   }
 
   private void showCancelMessage(JID jid, String errorMsg, CancelLocation cancelLocation) {

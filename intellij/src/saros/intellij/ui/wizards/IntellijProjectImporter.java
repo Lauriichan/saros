@@ -3,6 +3,7 @@ package saros.intellij.ui.wizards;
 import com.intellij.ide.impl.ProjectUtil;
 import com.intellij.ide.projectView.ProjectView;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ContentEntry;
@@ -20,10 +21,15 @@ import java.nio.file.Paths;
 import java.util.List;
 import org.apache.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import saros.filesystem.IFile;
 import saros.filesystem.IReferencePoint;
+import saros.filesystem.IResource;
 import saros.intellij.IntellijApplicationLifecycle;
+import saros.intellij.context.SharedIDEContext;
+import saros.intellij.editor.LocalEditorHandler;
 import saros.intellij.eventhandler.project.ProjectClosedHandler;
 import saros.intellij.filesystem.IntellijReferencePoint;
+import saros.intellij.filesystem.VirtualFileConverter;
 import saros.negotiation.additional_resource_data.ProjectType;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
@@ -181,14 +187,56 @@ public final class IntellijProjectImporter {
       if (session == null) {
         return;
       }
+      boolean reboundAny = false;
       for (IReferencePoint rp : session.getReferencePoints()) {
         if (rp instanceof IntellijReferencePoint) {
           IntellijReferencePoint irp = (IntellijReferencePoint) rp;
           Path rpPath = Paths.get(irp.getVirtualFile().getPath()).toAbsolutePath().normalize();
           if (rpPath.equals(dirPath) || rpPath.startsWith(dirPath)) {
             irp.rebindProject(newProject);
+            reboundAny = true;
           }
         }
+      }
+      if (!reboundAny) {
+        return;
+      }
+
+      SharedIDEContext ideContext = session.getComponent(SharedIDEContext.class);
+      if (ideContext != null) {
+        ideContext.rebindProject(newProject);
+      }
+
+      LocalEditorHandler localEditorHandler = session.getComponent(LocalEditorHandler.class);
+      if (localEditorHandler != null) {
+        ApplicationManager.getApplication()
+            .invokeLater(
+                () -> {
+                  if (newProject.isDisposed()) {
+                    return;
+                  }
+                  FileEditorManager fem = FileEditorManager.getInstance(newProject);
+                  if (fem == null) {
+                    return;
+                  }
+                  for (VirtualFile openVf : fem.getOpenFiles()) {
+                    IResource res =
+                        VirtualFileConverter.convertToResource(
+                            session.getReferencePoints(), openVf);
+                    if (res instanceof IFile && session.isShared(res)) {
+                      localEditorHandler.openEditor(openVf, res.getReferencePoint(), false);
+                    }
+                  }
+                  for (VirtualFile selectedVf : fem.getSelectedFiles()) {
+                    IResource res =
+                        VirtualFileConverter.convertToResource(
+                            session.getReferencePoints(), selectedVf);
+                    if (res instanceof IFile && session.isShared(res)) {
+                      localEditorHandler.activateEditor(selectedVf);
+                      break;
+                    }
+                  }
+                });
       }
     } catch (RuntimeException ignored) {
       // Safe to ignore if lifecycle unavailable

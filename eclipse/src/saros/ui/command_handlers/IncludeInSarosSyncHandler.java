@@ -20,6 +20,7 @@ import saros.repackaged.picocontainer.annotations.Inject;
 import saros.resource_change_handlers.SharedResourcesManager;
 import saros.session.ISarosSession;
 import saros.session.ISarosSessionManager;
+import saros.session.ShareSelectionManager;
 import saros.ui.util.SWTUtils;
 import saros.ui.util.selection.retriever.SelectionRetrieverFactory;
 import saros.util.ThreadUtils;
@@ -88,10 +89,14 @@ public class IncludeInSarosSyncHandler extends AbstractHandler {
         });
   }
 
+  public static boolean canModifyShareSelection(ISarosSession session) {
+    return session != null && session.hasWriteAccess();
+  }
+
   @Override
   public Object execute(ExecutionEvent event) throws ExecutionException {
     ISarosSession session = sessionManager != null ? sessionManager.getSession() : null;
-    if (session == null) {
+    if (!canModifyShareSelection(session)) {
       return null;
     }
     List<IResource> selected =
@@ -104,14 +109,27 @@ public class IncludeInSarosSyncHandler extends AbstractHandler {
         "saros-include-sync",
         log,
         () -> {
+          if (!session.hasWriteAccess()) {
+            return;
+          }
           SharedResourcesManager srm = session.getComponent(SharedResourcesManager.class);
+          ShareSelectionManager ssm = session.getComponent(ShareSelectionManager.class);
           for (IResource resource : selected) {
             SyncTarget target = resolveTarget(session, resource);
             if (target == null) {
               continue;
             }
-            ShareSelectionRegistry.includeResource(
-                target.referencePoint, target.rootPath, target.relativePath);
+            if (ssm != null) {
+              saros.filesystem.IResource wrapped =
+                  ResourceConverter.convertToResource(target.referencePoint, target.eclipseResource);
+              if (wrapped == null
+                  || !ssm.includeResource(target.referencePoint, target.rootPath, wrapped)) {
+                continue;
+              }
+            } else {
+              ShareSelectionRegistry.includeResource(
+                  target.referencePoint, target.rootPath, target.relativePath);
+            }
             if (srm != null) {
               srm.syncIncludedResource(target.referencePoint, target.eclipseResource);
             }

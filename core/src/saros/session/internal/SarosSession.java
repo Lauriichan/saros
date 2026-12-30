@@ -11,6 +11,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.log4j.Logger;
+import org.jivesoftware.smack.packet.PacketExtension;
 import saros.activities.IActivity;
 import saros.activities.IResourceActivity;
 import saros.activities.NOPActivity;
@@ -547,7 +548,8 @@ public final class SarosSession implements ISarosSession {
     sessionContainer.stop();
     sessionContainer.dispose();
 
-    if (reason == SessionEndReason.LOCAL_USER_LEFT) {
+    if (reason == SessionEndReason.LOCAL_USER_LEFT
+        || reason == SessionEndReason.CONNECTION_LOST) {
       notifyParticipants();
     }
 
@@ -570,14 +572,19 @@ public final class SarosSession implements ISarosSession {
     if (isHost()) usersToNotify = getRemoteUsers();
     else usersToNotify = Collections.singletonList(getHost());
 
+    PacketExtension leaveExtension =
+        LeaveSessionExtension.PROVIDER.create(new LeaveSessionExtension(getID()));
+
     for (User user : usersToNotify) {
       try {
-        transmitter.send(
-            SESSION_CONNECTION_ID,
-            user.getJID(),
-            LeaveSessionExtension.PROVIDER.create(new LeaveSessionExtension(getID())));
+        transmitter.send(SESSION_CONNECTION_ID, user.getJID(), leaveExtension);
       } catch (IOException e) {
-        log.warn("failed to notify user " + user + " about local session stop", e);
+        log.warn(
+            "failed to notify user "
+                + user
+                + " about local session stop via direct stream, falling back to packet extension",
+            e);
+        transmitter.sendPacketExtension(user.getJID(), leaveExtension);
       }
     }
   }

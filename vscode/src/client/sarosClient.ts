@@ -20,6 +20,12 @@ import {
   JumpToUserResponse,
   LspRange,
   OkResponse,
+  OverwritePromptParams,
+  OverwritePromptResponse,
+  PreSyncMergeApplyParams,
+  PreSyncMergePromptEvent,
+  PreSyncPromptEvent,
+  PreSyncResolveParams,
   PreferencesInfo,
   RemoteEditEvent,
   RemoteEditorActivityEvent,
@@ -52,6 +58,9 @@ const JAVA_ADD_OPENS_ARGS: readonly string[] = [
 export class SarosLspClient implements vscode.Disposable {
   private client: LanguageClient | undefined;
   private readonly outputChannel: vscode.OutputChannel;
+  private overwritePromptHandler:
+    | ((params: OverwritePromptParams) => Promise<OverwritePromptResponse>)
+    | undefined;
 
   public readonly onConnectionStateChanged = new vscode.EventEmitter<ConnectionStateChangedEvent>();
   public readonly onContactsChanged = new vscode.EventEmitter<ContactsChangedEvent>();
@@ -60,6 +69,8 @@ export class SarosLspClient implements vscode.Disposable {
   public readonly onSessionChanged = new vscode.EventEmitter<SessionChangedEvent>();
   public readonly onIncomingInvite = new vscode.EventEmitter<IncomingInviteEvent>();
   public readonly onIncomingResources = new vscode.EventEmitter<IncomingResourcesEvent>();
+  public readonly onPreSyncPrompt = new vscode.EventEmitter<PreSyncPromptEvent>();
+  public readonly onPreSyncMergePrompt = new vscode.EventEmitter<PreSyncMergePromptEvent>();
   public readonly onIncomingFileTransfer = new vscode.EventEmitter<IncomingFileTransferEvent>();
   public readonly onFileTransferStatus = new vscode.EventEmitter<FileTransferStatusEvent>();
   public readonly onRemoteEdit = new vscode.EventEmitter<RemoteEditEvent>();
@@ -79,6 +90,12 @@ export class SarosLspClient implements vscode.Disposable {
 
   public log(message: string): void {
     this.outputChannel.appendLine(message);
+  }
+
+  public setOverwritePromptHandler(
+    handler: (params: OverwritePromptParams) => Promise<OverwritePromptResponse>
+  ): void {
+    this.overwritePromptHandler = handler;
   }
 
   public resolveJarPath(): string | undefined {
@@ -256,6 +273,12 @@ export class SarosLspClient implements vscode.Disposable {
     client.onNotification('saros/incomingResources', (e: IncomingResourcesEvent) =>
       this.onIncomingResources.fire(e)
     );
+    client.onNotification('saros/preSyncPrompt', (e: PreSyncPromptEvent) =>
+      this.onPreSyncPrompt.fire(e)
+    );
+    client.onNotification('saros/preSyncMergePrompt', (e: PreSyncMergePromptEvent) =>
+      this.onPreSyncMergePrompt.fire(e)
+    );
     client.onNotification('saros/incomingFileTransfer', (e: IncomingFileTransferEvent) =>
       this.onIncomingFileTransfer.fire(e)
     );
@@ -279,6 +302,19 @@ export class SarosLspClient implements vscode.Disposable {
     );
     client.onNotification('saros/chatMessage', (e: ChatMessageInfo) =>
       this.onChatMessage.fire(e)
+    );
+    client.onRequest(
+      'saros/promptOverwrite',
+      async (params: OverwritePromptParams): Promise<OverwritePromptResponse> => {
+        if (!this.overwritePromptHandler) {
+          return { action: 'backup' };
+        }
+        try {
+          return await this.overwritePromptHandler(params);
+        } catch {
+          return { action: 'backup' };
+        }
+      }
     );
 
     this.client = client;
@@ -445,9 +481,17 @@ export class SarosLspClient implements vscode.Disposable {
   public addFolder(
     folderPath: string,
     name?: string,
-    excludedPaths?: string[]
+    excludedPaths?: string[],
+    includedPaths?: string[],
+    excludeUnlistedRootFiles?: boolean
   ): Promise<SessionInfo> {
-    return this.request('saros/session/addFolder', { folderPath, name, excludedPaths });
+    return this.request('saros/session/addFolder', {
+      folderPath,
+      name,
+      excludedPaths,
+      includedPaths,
+      excludeUnlistedRootFiles,
+    });
   }
 
   public invite(
@@ -472,9 +516,16 @@ export class SarosLspClient implements vscode.Disposable {
 
   public setShareFilter(
     folderPath: string,
-    excludedPaths: string[]
+    excludedPaths: string[],
+    includedPaths?: string[],
+    excludeUnlistedRootFiles?: boolean
   ): Promise<{ ok: boolean; savedToSarosIgnore: boolean }> {
-    return this.request('saros/session/setShareFilter', { folderPath, excludedPaths });
+    return this.request('saros/session/setShareFilter', {
+      folderPath,
+      excludedPaths,
+      includedPaths,
+      excludeUnlistedRootFiles,
+    });
   }
 
   public acceptResources(
@@ -491,6 +542,14 @@ export class SarosLspClient implements vscode.Disposable {
 
   public declineResources(negotiationId: string): Promise<OkResponse> {
     return this.request('saros/session/declineResources', { negotiationId });
+  }
+
+  public resolvePreSync(params: PreSyncResolveParams): Promise<OkResponse> {
+    return this.request('saros/session/preSyncResolve', params);
+  }
+
+  public preSyncMergeApply(params: PreSyncMergeApplyParams): Promise<OkResponse> {
+    return this.request('saros/session/preSyncMergeApply', params);
   }
 
   public includeResource(uri: string): Promise<OkResponse> {
@@ -568,10 +627,23 @@ export class SarosLspClient implements vscode.Disposable {
   }
 
   public async stop(): Promise<void> {
-    if (this.client) {
-      const c = this.client;
-      this.client = undefined;
-      await c.stop();
+    if (!this.client) {
+      return;
+    }
+    const c = this.client;
+    this.client = undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        c.stop(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 3000);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
     }
   }
 
@@ -585,6 +657,8 @@ export class SarosLspClient implements vscode.Disposable {
     this.onSessionChanged.dispose();
     this.onIncomingInvite.dispose();
     this.onIncomingResources.dispose();
+    this.onPreSyncPrompt.dispose();
+    this.onPreSyncMergePrompt.dispose();
     this.onIncomingFileTransfer.dispose();
     this.onFileTransferStatus.dispose();
     this.onRemoteEdit.dispose();

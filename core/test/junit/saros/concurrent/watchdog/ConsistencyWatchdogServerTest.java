@@ -33,6 +33,7 @@ public class ConsistencyWatchdogServerTest {
 
     ISarosSession session = EasyMock.createNiceMock(ISarosSession.class);
     EasyMock.expect(session.getLocalUser()).andStubReturn(host);
+    EasyMock.expect(session.isShared(file)).andStubReturn(true);
     EasyMock.replay(session);
 
     IEditorManager editorManager = EasyMock.createNiceMock(IEditorManager.class);

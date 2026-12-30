@@ -1,6 +1,8 @@
 package saros.lsp.extensions.client;
 
+import java.util.concurrent.CompletableFuture;
 import org.eclipse.lsp4j.jsonrpc.services.JsonNotification;
+import org.eclipse.lsp4j.jsonrpc.services.JsonRequest;
 import org.eclipse.lsp4j.services.LanguageClient;
 import saros.lsp.protocol.SarosProtocol.ChatMessageInfo;
 import saros.lsp.protocol.SarosProtocol.ColorChangedNotification;
@@ -10,6 +12,10 @@ import saros.lsp.protocol.SarosProtocol.FileTransferStatusNotification;
 import saros.lsp.protocol.SarosProtocol.IncomingFileTransferNotification;
 import saros.lsp.protocol.SarosProtocol.IncomingInviteNotification;
 import saros.lsp.protocol.SarosProtocol.IncomingResourcesNotification;
+import saros.lsp.protocol.SarosProtocol.OverwritePromptParams;
+import saros.lsp.protocol.SarosProtocol.OverwritePromptResponse;
+import saros.lsp.protocol.SarosProtocol.PreSyncMergePromptNotification;
+import saros.lsp.protocol.SarosProtocol.PreSyncPromptNotification;
 import saros.lsp.protocol.SarosProtocol.RemoteEditNotification;
 import saros.lsp.protocol.SarosProtocol.RemoteEditorActivityNotification;
 import saros.lsp.protocol.SarosProtocol.RemoteSelectionNotification;
@@ -65,4 +71,13 @@ public interface ISarosLanguageClient extends LanguageClient {
 
   @JsonNotification("saros/resourceStatesChanged")
   void resourceStatesChanged(ResourceStatesResponse params);
+
+  @JsonNotification("saros/preSyncPrompt")
+  void preSyncPrompt(PreSyncPromptNotification params);
+
+  @JsonNotification("saros/preSyncMergePrompt")
+  void preSyncMergePrompt(PreSyncMergePromptNotification params);
+
+  @JsonRequest("saros/promptOverwrite")
+  CompletableFuture<OverwritePromptResponse> promptOverwrite(OverwritePromptParams params);
 }

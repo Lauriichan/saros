@@ -12,6 +12,7 @@ import saros.editor.remote.UserEditorStateManager;
 import saros.misc.xstream.ResourceTransportWrapperConverter;
 import saros.misc.xstream.UserConverter;
 import saros.negotiation.ResourceNegotiationFactory;
+import saros.negotiation.presync.SyncStateTracker;
 import saros.repackaged.picocontainer.MutablePicoContainer;
 import saros.session.internal.ActivityHandler;
 import saros.session.internal.ActivitySequencer;
@@ -70,7 +71,9 @@ public class SarosCoreSessionContextFactory implements ISarosSessionContextFacto
     container.addComponent(LeaveAndKickHandler.class);
     container.addComponent(PermissionManager.class);
     container.addComponent(SessionInfoExchange.class);
+    container.addComponent(ShareSelectionManager.class);
     container.addComponent(StopManager.class);
+    container.addComponent(SyncStateTracker.class);
     container.addComponent(UserEditorStateManager.class);
     container.addComponent(UserInformationHandler.class);
 

@@ -64,12 +64,14 @@
       text="Add to Session"
       description="Add this file or folder to the active Saros session">
       <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+      <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
     </action>
     <action id="saros.ExcludeFromSync"
       class="saros.intellij.ui.menu.ExcludeFromSarosSyncAction"
       text="Remove from Session"
       description="Remove this file or folder from the active Saros session">
       <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+      <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
     </action>
   </actions>
 

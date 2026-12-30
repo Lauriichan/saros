@@ -1,6 +1,7 @@
 package saros.intellij.filesystem;
 
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -137,16 +138,21 @@ public class IntellijReferencePoint implements IReferencePoint {
    */
   @Nullable
   private Path getReferencePointRelativePath(@NotNull VirtualFile file) {
-
-    String referencePointPath = virtualFile.getPath();
-    String filePath = file.getPath();
-
-    if (!filePath.startsWith(referencePointPath)) {
-      return null;
+    String vfsRelative =
+        (file.getFileSystem() != null && virtualFile.getFileSystem() != null)
+            ? VfsUtilCore.getRelativePath(file, virtualFile)
+            : null;
+    if (vfsRelative != null) {
+      return Paths.get(vfsRelative);
     }
 
     try {
-      return Paths.get(referencePointPath).relativize(Paths.get(filePath));
+      Path base = Paths.get(virtualFile.getPath()).normalize();
+      Path target = Paths.get(file.getPath()).normalize();
+      if (!target.startsWith(base)) {
+        return null;
+      }
+      return base.relativize(target);
 
     } catch (IllegalArgumentException e) {
       log.warn(

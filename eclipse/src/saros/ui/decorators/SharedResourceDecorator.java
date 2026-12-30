@@ -113,16 +113,30 @@ public final class SharedResourceDecorator implements ILightweightLabelDecorator
 
     if (currentSession == null) return;
 
+    if (!(element instanceof IResource)) return;
+
     IResource resource = (IResource) element;
 
     saros.filesystem.IResource resourceWrapper = getSarosResource(resource);
 
-    if (resourceWrapper != null && currentSession.isShared(resourceWrapper)) {
-      decoration.addOverlay(
-          SharedResourceDecorator.SHARED_RESOURCE_DESCRIPTOR, IDecoration.TOP_LEFT);
+    decorateResource(currentSession, resource, resourceWrapper, decoration);
+  }
 
-      if (resourceWrapper.getType() == Type.REFERENCE_POINT) {
-        decoration.addSuffix(Messages.SharedBaseResourceDecorator_shared);
+  static void decorateResource(
+      ISarosSession currentSession,
+      IResource resource,
+      saros.filesystem.IResource resourceWrapper,
+      IDecoration decoration) {
+    if (resourceWrapper != null) {
+      if (currentSession.isShared(resourceWrapper)) {
+        decoration.addOverlay(
+            SharedResourceDecorator.SHARED_RESOURCE_DESCRIPTOR, IDecoration.TOP_LEFT);
+
+        if (resourceWrapper.getType() == Type.REFERENCE_POINT) {
+          decoration.addSuffix(Messages.SharedBaseResourceDecorator_shared);
+        }
+      } else if (resourceWrapper.getType() != Type.REFERENCE_POINT) {
+        decoration.addSuffix(Messages.SharedBaseResourceDecorator_not_synced);
       }
       return;
     }

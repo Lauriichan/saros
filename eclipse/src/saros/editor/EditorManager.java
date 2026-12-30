@@ -1,6 +1,7 @@
 package saros.editor;
 
 import java.io.FileNotFoundException;
+import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Objects;
@@ -70,6 +71,7 @@ import saros.session.SessionEndReason;
 import saros.session.User;
 import saros.synchronize.Blockable;
 import saros.ui.util.SWTUtils;
+import saros.util.PathUtils;
 import saros.util.LineSeparatorNormalizationUtil;
 import saros.util.Predicate;
 import saros.util.StackTrace;
@@ -613,6 +615,12 @@ public class EditorManager implements IEditorManager {
       return;
     }
 
+    if (session != null
+        && session.isShared(wrappedFile)
+        && !wrappedFile.equals(locallyActiveEditor)) {
+      generateEditorActivated(wrappedFile);
+    }
+
     if (wrappedFile.equals(locallyActiveEditor)) localSelection = newSelection;
 
     activityDelayer.fireActivity(
@@ -709,6 +717,12 @@ public class EditorManager implements IEditorManager {
               + ", session locked : "
               + isLocked);
       return;
+    }
+
+    if (wrappedFile != null
+        && session.isShared(wrappedFile)
+        && !wrappedFile.equals(locallyActiveEditor)) {
+      generateEditorActivated(wrappedFile);
     }
 
     activityDelayer.fireActivity(textEdit);
@@ -893,6 +907,93 @@ public class EditorManager implements IEditorManager {
             }
           }
         });
+  }
+
+  /**
+   * Detaches all managed editors matching {@code resource} (exact file or descendant of a folder)
+   * from Saros without closing the editor tabs, clearing Saros annotations.
+   */
+  public void detachResource(saros.filesystem.IResource resource) {
+    if (resource == null) {
+      return;
+    }
+    SWTUtils.runSafeSWTSync(
+        log,
+        () -> {
+          if (editorPool == null || session == null) {
+            return;
+          }
+          for (IEditorPart editorPart : editorPool.getAllEditors()) {
+            saros.filesystem.IFile file = editorPool.getFile(editorPart);
+            if (file != null && matchesResource(resource, file)) {
+              if (annotationModelHelper != null) {
+                annotationModelHelper.removeAnnotationsFromEditor(
+                    editorPart, annotation -> annotation instanceof SarosAnnotation);
+              }
+              editorPool.remove(editorPart, file);
+              if (editorPool.getEditors(file).isEmpty()) {
+                openEditorFiles.remove(file);
+              }
+              ITextViewer viewer = EditorAPI.getViewer(editorPart);
+              if (viewer instanceof ISourceViewer) {
+                customAnnotationManager.uninstallPainter((ISourceViewer) viewer, false);
+              }
+            }
+          }
+        });
+  }
+
+  /**
+   * Re-attaches any currently open editor tabs matching {@code resource} that are now shared again
+   * and not yet managed by {@link #editorPool}.
+   */
+  public void reattachOpenResource(saros.filesystem.IResource resource) {
+    if (resource == null) {
+      return;
+    }
+    SWTUtils.runSafeSWTAsync(
+        log,
+        () -> {
+          if (editorPool == null || session == null) {
+            return;
+          }
+          for (IEditorPart editorPart : EditorAPI.getOpenEditors()) {
+            if (editorPool.isManaged(editorPart)) {
+              continue;
+            }
+            IResource eclipseRes = EditorAPI.getEditorResource(editorPart);
+            if (!(eclipseRes instanceof IFile)) {
+              continue;
+            }
+            saros.filesystem.IFile wrapped = convertToFile((IFile) eclipseRes);
+            if (wrapped != null
+                && matchesResource(resource, wrapped)
+                && session.isShared(wrapped)) {
+              partOpened(editorPart);
+            }
+          }
+        });
+  }
+
+  private static boolean matchesResource(
+      saros.filesystem.IResource target, saros.filesystem.IFile candidate) {
+    if (target == null || candidate == null) {
+      return false;
+    }
+    if (!Objects.equals(target.getReferencePoint(), candidate.getReferencePoint())) {
+      return false;
+    }
+    Path targetRel = target.getReferencePointRelativePath();
+    Path candidateRel = candidate.getReferencePointRelativePath();
+    if (targetRel == null || candidateRel == null) {
+      return false;
+    }
+    targetRel = PathUtils.normalize(targetRel);
+    candidateRel = PathUtils.normalize(candidateRel);
+    if (target.getType() == saros.filesystem.IResource.Type.FOLDER) {
+      return candidateRel.equals(targetRel) || candidateRel.startsWith(targetRel);
+    }
+    return candidateRel.equals(targetRel);
   }
 
   /** Called when the local user opened an editor part. (called by EditorPartListener) */

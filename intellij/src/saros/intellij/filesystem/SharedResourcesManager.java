@@ -1,34 +1,64 @@
 package saros.intellij.filesystem;
 
+import com.intellij.ide.projectView.ProjectView;
 import com.intellij.openapi.application.ModalityState;
+import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.VirtualFile;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.Charset;
 import java.nio.charset.IllegalCharsetNameException;
+import java.nio.charset.StandardCharsets;
 import java.nio.charset.UnsupportedCharsetException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+import java.util.Optional;
 import org.apache.log4j.Logger;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import saros.activities.FileActivity;
 import saros.activities.FolderCreatedActivity;
 import saros.activities.FolderDeletedActivity;
 import saros.activities.IActivity;
 import saros.activities.IFileSystemModificationActivity;
+import saros.concurrent.management.ConcurrentDocumentClient;
+import saros.context.ContainerContext;
 import saros.filesystem.IFile;
 import saros.filesystem.IFolder;
+import saros.filesystem.IReferencePoint;
+import saros.filesystem.IResource;
+import saros.filesystem.LocalBackupUtil;
+import saros.intellij.IntellijApplicationLifecycle;
 import saros.intellij.context.SharedIDEContext;
+import saros.intellij.editor.DocumentAPI;
 import saros.intellij.editor.EditorManager;
 import saros.intellij.editor.LocalEditorHandler;
 import saros.intellij.editor.LocalEditorManipulator;
+import saros.intellij.editor.ProjectAPI;
 import saros.intellij.editor.SelectedEditorStateSnapshot;
 import saros.intellij.editor.SelectedEditorStateSnapshotFactory;
 import saros.intellij.editor.annotations.AnnotationManager;
 import saros.intellij.eventhandler.IApplicationEventHandler.ApplicationEventHandlerType;
 import saros.intellij.runtime.EDTExecutor;
+import saros.intellij.runtime.FilesystemRunner;
+import saros.intellij.ui.util.NotificationPanel;
+import saros.net.xmpp.contact.XMPPContactsService;
+import saros.preferences.Preferences;
 import saros.repackaged.picocontainer.Startable;
 import saros.session.AbstractActivityConsumer;
 import saros.session.IActivityConsumer;
 import saros.session.IActivityConsumer.Priority;
 import saros.session.ISarosSession;
+import saros.session.ShareSelectionManager;
+import saros.session.User;
+import saros.util.CoreUtils;
+import saros.util.PathUtils;
 
 /** The SharedResourcesManager handles file and folder activities. */
 public class SharedResourcesManager implements Startable {
@@ -42,9 +72,34 @@ public class SharedResourcesManager implements Startable {
   private final LocalEditorManipulator localEditorManipulator;
   private final AnnotationManager annotationManager;
   private final SelectedEditorStateSnapshotFactory selectedEditorStateSnapshotFactory;
+  private final ShareSelectionManager injectedShareSelectionManager;
+  private volatile ShareSelectionManager shareSelectionManager;
+
+  private final ShareSelectionManager.IShareSelectionListener shareSelectionListener =
+      new ShareSelectionManager.IShareSelectionListener() {
+        @Override
+        public void resourceExcluded(IResource resource, User source, boolean isLocal) {
+          handleResourceExcluded(resource);
+        }
+
+        @Override
+        public void resourceIncluded(IResource resource, User source, boolean isLocal) {
+          handleResourceIncluded(resource);
+        }
+      };
 
   @Override
   public void start() {
+    shareSelectionManager =
+        injectedShareSelectionManager != null
+            ? injectedShareSelectionManager
+            : (sarosSession != null
+                ? sarosSession.getComponent(ShareSelectionManager.class)
+                : null);
+    if (shareSelectionManager != null) {
+      shareSelectionManager.setReferencePointRootResolver(SharedResourcesManager::resolveRootPath);
+      shareSelectionManager.addListener(shareSelectionListener);
+    }
     EDTExecutor.invokeAndWait(
         () -> sarosSession.addActivityConsumer(consumer, Priority.ACTIVE),
         ModalityState.defaultModalityState());
@@ -52,6 +107,12 @@ public class SharedResourcesManager implements Startable {
 
   @Override
   public void stop() {
+    ShareSelectionManager ssm = shareSelectionManager;
+    if (ssm != null) {
+      ssm.removeListener(shareSelectionListener);
+      ssm.setReferencePointRootResolver(null);
+      shareSelectionManager = null;
+    }
     EDTExecutor.invokeAndWait(
         () -> sarosSession.removeActivityConsumer(consumer), ModalityState.defaultModalityState());
   }
@@ -64,6 +125,26 @@ public class SharedResourcesManager implements Startable {
       AnnotationManager annotationManager,
       SharedIDEContext sharedIDEContext,
       SelectedEditorStateSnapshotFactory selectedEditorStateSnapshotFactory) {
+    this(
+        sarosSession,
+        editorManager,
+        localEditorHandler,
+        localEditorManipulator,
+        annotationManager,
+        sharedIDEContext,
+        selectedEditorStateSnapshotFactory,
+        null);
+  }
+
+  public SharedResourcesManager(
+      ISarosSession sarosSession,
+      EditorManager editorManager,
+      LocalEditorHandler localEditorHandler,
+      LocalEditorManipulator localEditorManipulator,
+      AnnotationManager annotationManager,
+      SharedIDEContext sharedIDEContext,
+      SelectedEditorStateSnapshotFactory selectedEditorStateSnapshotFactory,
+      @Nullable ShareSelectionManager shareSelectionManager) {
 
     this.sarosSession = sarosSession;
     this.editorManager = editorManager;
@@ -72,6 +153,7 @@ public class SharedResourcesManager implements Startable {
     this.annotationManager = annotationManager;
     this.sharedIDEContext = sharedIDEContext;
     this.selectedEditorStateSnapshotFactory = selectedEditorStateSnapshotFactory;
+    this.injectedShareSelectionManager = shareSelectionManager;
   }
 
   private final IActivityConsumer consumer =
@@ -299,6 +381,22 @@ public class SharedResourcesManager implements Startable {
     IFile file = activity.getResource();
 
     if (file.exists()) {
+      ShareSelectionManager ssm =
+          shareSelectionManager != null
+              ? shareSelectionManager
+              : sarosSession.getComponent(ShareSelectionManager.class);
+      Optional<User> pendingSource =
+          ssm != null ? ssm.findPendingRemoteIncludeSource(file) : Optional.empty();
+      if (pendingSource.isPresent()) {
+        handlePendingRemoteIncludeOverwrite(activity, file, pendingSource.get());
+        return;
+      }
+
+      if (activity.getContent() != null) {
+        overwriteExistingFileWithoutPrompt(activity, file);
+        return;
+      }
+
       log.warn("Could not create file " + file + " as it already exists.");
 
       return;
@@ -315,6 +413,270 @@ public class SharedResourcesManager implements Startable {
 
     } finally {
       setFilesystemModificationHandlerEnabled(true);
+    }
+  }
+
+  private void handlePendingRemoteIncludeOverwrite(
+      @NotNull FileActivity activity, @NotNull IFile file, @NotNull User sender)
+      throws IOException {
+    VirtualFile virtualFile = VirtualFileConverter.convertToVirtualFile(file);
+    if (virtualFile == null) {
+      log.warn(
+          "Could not overwrite included file "
+              + file
+              + " as no matching VirtualFile could be resolved.");
+      return;
+    }
+    if (!(file.getReferencePoint() instanceof IntellijReferencePoint)) {
+      return;
+    }
+
+    IntellijReferencePoint refPoint = (IntellijReferencePoint) file.getReferencePoint();
+    Project project = refPoint.getProject();
+    Path rootPath = resolveRootPath(refPoint);
+    Path relPath = file.getReferencePointRelativePath();
+
+    byte[] localBytes = readLocalBytes(virtualFile);
+    byte[] incomingContent = activity.getContent() != null ? activity.getContent() : new byte[0];
+
+    if (LocalBackupUtil.contentDiffers(localBytes, incomingContent)) {
+      String senderName = resolveSenderDisplayName(sender);
+      String message =
+          senderName
+              + " wants to add '"
+              + refPoint.getName()
+              + "/"
+              + PathUtils.toPortableString(relPath)
+              + "' to the Saros session.\n\n"
+              + "This file already exists locally with different content and will be overwritten.";
+
+      int[] choiceHolder = new int[] {1};
+      EDTExecutor.invokeAndWait(
+          () -> {
+            if (project.isDisposed()) {
+              choiceHolder[0] = 1;
+              return;
+            }
+            choiceHolder[0] =
+                com.intellij.openapi.ui.Messages.showDialog(
+                    project,
+                    message,
+                    "Saros: Overwrite Local File?",
+                    new String[] {"Ok", "Ok & Backup"},
+                    0,
+                    com.intellij.openapi.ui.Messages.getWarningIcon());
+          },
+          ModalityState.defaultModalityState());
+
+      if (choiceHolder[0] != 0) {
+        if (rootPath != null) {
+          Path backupPath;
+          try {
+            setFilesystemModificationHandlerEnabled(false);
+            backupPath = LocalBackupUtil.createLocalBackup(refPoint, rootPath, relPath, localBytes);
+          } finally {
+            setFilesystemModificationHandlerEnabled(true);
+          }
+          LocalFileSystem.getInstance().refreshAndFindFileByNioFile(backupPath);
+          NotificationPanel.showInformation(
+              "Saved backup to '" + backupPath.getFileName() + "'.", "Saros Session");
+        } else {
+          log.warn("Could not create local backup for " + file + " because rootPath is null.");
+        }
+      }
+
+      overwriteExistingFile(activity, file, virtualFile, incomingContent);
+    }
+
+    EDTExecutor.invokeLater(
+        () -> {
+          if (!project.isDisposed()) {
+            refreshProjectView(project);
+          }
+        });
+  }
+
+  /**
+   * Overwrites an existing local file when a remote {@link FileActivity.Type#CREATED} arrives
+   * without a pending remote {@code "Add to Session"} entry (e.g. Pre-Sync {@code PUSH} / {@code
+   * MERGE} when IntelliJ is Host), skipping any overwrite prompt dialog.
+   */
+  private void overwriteExistingFileWithoutPrompt(
+      @NotNull FileActivity activity, @NotNull IFile file) throws IOException {
+    VirtualFile virtualFile = VirtualFileConverter.convertToVirtualFile(file);
+    if (virtualFile == null) {
+      log.warn(
+          "Could not overwrite existing file "
+              + file
+              + " as no matching VirtualFile could be resolved.");
+      return;
+    }
+
+    byte[] incomingContent = activity.getContent();
+    byte[] localBytes = readLocalBytes(virtualFile);
+    if (!LocalBackupUtil.contentDiffers(localBytes, incomingContent)) {
+      return;
+    }
+
+    overwriteExistingFile(activity, file, virtualFile, incomingContent);
+
+    if (file.getReferencePoint() instanceof IntellijReferencePoint) {
+      Project project = ((IntellijReferencePoint) file.getReferencePoint()).getProject();
+      EDTExecutor.invokeLater(
+          () -> {
+            if (!project.isDisposed()) {
+              refreshProjectView(project);
+            }
+          });
+    }
+  }
+
+  private void overwriteExistingFile(
+      @NotNull FileActivity activity,
+      @NotNull IFile file,
+      @NotNull VirtualFile virtualFile,
+      @NotNull byte[] incomingContent)
+      throws IOException {
+    Document doc = DocumentAPI.getDocument(virtualFile);
+    try {
+      setFilesystemModificationHandlerEnabled(false);
+      if (doc != null) {
+        String encoding =
+            activity.getEncoding() != null ? activity.getEncoding() : StandardCharsets.UTF_8.name();
+        byte[] normalizedContent = normalizeLineEndingsForDocument(incomingContent, encoding);
+        localEditorManipulator.handleContentRecovery(
+            file, normalizedContent, encoding, activity.getSource());
+        ConcurrentDocumentClient cdc = sarosSession.getConcurrentDocumentClient();
+        if (cdc != null) {
+          cdc.reset(file);
+        }
+        localEditorHandler.saveDocument(file);
+      } else {
+        file.setContents(new ByteArrayInputStream(incomingContent));
+        file.setCharset(activity.getEncoding());
+      }
+    } finally {
+      setFilesystemModificationHandlerEnabled(true);
+    }
+  }
+
+  private void handleResourceExcluded(@Nullable IResource resource) {
+    if (resource == null || !(resource.getReferencePoint() instanceof IntellijReferencePoint)) {
+      return;
+    }
+    IntellijReferencePoint refPoint = (IntellijReferencePoint) resource.getReferencePoint();
+    Project project = refPoint.getProject();
+    EDTExecutor.invokeLater(
+        () -> {
+          if (project.isDisposed()) {
+            return;
+          }
+          List<IFile> detached = editorManager.detachResource(resource);
+          for (IFile file : detached) {
+            annotationManager.removeAnnotations(file);
+            cleanUpBackgroundEditorPool(file);
+          }
+          refreshProjectView(project);
+        });
+  }
+
+  private void handleResourceIncluded(@Nullable IResource resource) {
+    if (resource == null || !(resource.getReferencePoint() instanceof IntellijReferencePoint)) {
+      return;
+    }
+    IntellijReferencePoint refPoint = (IntellijReferencePoint) resource.getReferencePoint();
+    Project project = refPoint.getProject();
+    EDTExecutor.invokeLater(
+        () -> {
+          if (project.isDisposed()) {
+            return;
+          }
+          for (VirtualFile openVf : ProjectAPI.getOpenFiles(project)) {
+            IResource candidate = VirtualFileConverter.convertToResource(openVf, refPoint);
+            if (!(candidate instanceof IFile)) {
+              continue;
+            }
+            IFile openFile = (IFile) candidate;
+            if (!EditorManager.matchesResource(openFile, resource)) {
+              continue;
+            }
+            if (!sarosSession.isShared(openFile) || localEditorHandler.isOpenEditor(openFile)) {
+              continue;
+            }
+            localEditorHandler.openEditor(openVf, refPoint, false);
+          }
+          refreshProjectView(project);
+        });
+  }
+
+  @Nullable
+  private static Path resolveRootPath(@Nullable IReferencePoint rp) {
+    if (!(rp instanceof IntellijReferencePoint)) {
+      return null;
+    }
+    VirtualFile rootVf = ((IntellijReferencePoint) rp).getVirtualFile();
+    if (rootVf == null) {
+      return null;
+    }
+    try {
+      return Paths.get(rootVf.getPath()).normalize();
+    } catch (InvalidPathException e) {
+      log.warn("Invalid path for reference point root: " + rootVf.getPath(), e);
+      return null;
+    }
+  }
+
+  private static byte[] readLocalBytes(@NotNull VirtualFile virtualFile) throws IOException {
+    byte[] docBytes =
+        FilesystemRunner.runReadAction(
+            () -> {
+              Document cachedDoc = FileDocumentManager.getInstance().getCachedDocument(virtualFile);
+              if (cachedDoc == null) {
+                return null;
+              }
+              Charset charset = virtualFile.getCharset();
+              if (charset == null) {
+                charset = StandardCharsets.UTF_8;
+              }
+              return cachedDoc.getText().getBytes(charset);
+            });
+    if (docBytes != null) {
+      return docBytes;
+    }
+    return virtualFile.contentsToByteArray();
+  }
+
+  private static byte[] normalizeLineEndingsForDocument(
+      @NotNull byte[] content, @NotNull String encoding) {
+    Charset charset;
+    try {
+      charset = Charset.forName(encoding);
+    } catch (IllegalCharsetNameException | UnsupportedCharsetException ignored) {
+      return content;
+    }
+    String text = new String(content, charset);
+    String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+    return normalized.equals(text) ? content : normalized.getBytes(charset);
+  }
+
+  private static String resolveSenderDisplayName(@NotNull User user) {
+    try {
+      ContainerContext ctx = IntellijApplicationLifecycle.getInstance().getSarosContext();
+      Preferences prefs = ctx.getComponent(Preferences.class);
+      XMPPContactsService contacts = ctx.getComponent(XMPPContactsService.class);
+      if (prefs != null) {
+        return prefs.getDisplayName(user.getJID(), contacts);
+      }
+    } catch (RuntimeException ignored) {
+      // Fallback when lifecycle is unavailable
+    }
+    return CoreUtils.determineUserDisplayName(user);
+  }
+
+  private static void refreshProjectView(@NotNull Project project) {
+    ProjectView projectView = ProjectView.getInstance(project);
+    if (projectView != null) {
+      projectView.refresh();
     }
   }
 

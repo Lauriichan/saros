@@ -63,34 +63,56 @@ export class SarosFileDecorationProvider
   }
 
   /**
-   * Builds a `{ [uriPath]: true }` map for VS Code's `resourcePath in <contextKey>` checks.
-   * On Windows, inserts both lowercase and uppercase drive-letter variants (`/c:/...` and `/C:/...`).
+   * Builds a `{ [resourcePath]: true }` map for VS Code's `resourcePath in <contextKey>` checks.
+   * Inserts both `uri.path` and `uri.fsPath`, and whenever a Windows drive letter is present
+   * inserts all 6 variants (`/c:/...`, `/C:/...`, `c:\...`, `C:\...`, `c:/...`, `C:/...`).
    */
   public static buildResourcePathContextMap(absPaths: string[]): Record<string, true> {
     const map: Record<string, true> = {};
+    const addWinDriveVariants = (drive: string, rawRest: string): void => {
+      const restSlash = rawRest.replace(/\\/g, '/');
+      const restBack = restSlash.replace(/\//g, '\\');
+      const lower = drive.toLowerCase();
+      const upper = drive.toUpperCase();
+      map[`/${lower}:${restSlash}`] = true;
+      map[`/${upper}:${restSlash}`] = true;
+      map[`${lower}:${restBack}`] = true;
+      map[`${upper}:${restBack}`] = true;
+      map[`${lower}:${restSlash}`] = true;
+      map[`${upper}:${restSlash}`] = true;
+    };
     for (const absPath of absPaths) {
       if (!absPath) {
         continue;
       }
-      const uriPath = absPath.startsWith('file:')
-        ? vscode.Uri.parse(absPath).path
-        : vscode.Uri.file(path.resolve(absPath)).path;
-      map[uriPath] = true;
-      if (process.platform === 'win32') {
-        const match = /^\/([a-zA-Z]):(\/.*)$/.exec(uriPath);
-        if (match) {
-          const drive = match[1];
-          const rest = match[2];
-          map[`/${drive.toLowerCase()}:${rest}`] = true;
-          map[`/${drive.toUpperCase()}:${rest}`] = true;
+      if (!absPath.startsWith('file:')) {
+        const directWin = /^([a-zA-Z]):([\\/].*)$/.exec(absPath.trim());
+        if (directWin) {
+          addWinDriveVariants(directWin[1], directWin[2]);
+          if (process.platform !== 'win32') {
+            continue;
+          }
         }
+      }
+      const uri = absPath.startsWith('file:')
+        ? vscode.Uri.parse(absPath)
+        : vscode.Uri.file(path.resolve(absPath));
+      map[uri.path] = true;
+      map[uri.fsPath] = true;
+      const pathWin = /^\/([a-zA-Z]):(\/.*)$/.exec(uri.path);
+      if (pathWin) {
+        addWinDriveVariants(pathWin[1], pathWin[2]);
+      }
+      const fsWin = /^([a-zA-Z]):([\\/].*)$/.exec(uri.fsPath);
+      if (fsWin) {
+        addWinDriveVariants(fsWin[1], fsWin[2]);
       }
     }
     return map;
   }
 
-  public updateSession(session: SessionInfo | null): void {
-    this.sessionActive = session !== null;
+  public updateSession(session: SessionInfo | null | undefined): void {
+    this.sessionActive = Boolean(session);
     this.remoteOpenFiles.clear();
 
     if (!session) {
@@ -142,9 +164,42 @@ export class SarosFileDecorationProvider
   public updateRemoteEditorActivity(
     displayName: string,
     uri: string | null,
-    action: 'OPENED' | 'ACTIVATED' | 'CLOSED'
+    action:
+      | 'OPENED'
+      | 'ACTIVATED'
+      | 'CLOSED'
+      | 'DELETED'
+      | 'FOLDER_DELETED'
+      | 'EXCLUDED'
+      | 'FOLDER_EXCLUDED'
+      | 'INCLUDED'
+      | 'FOLDER_INCLUDED'
   ): void {
     if (!this.sessionActive) {
+      return;
+    }
+    if (action === 'INCLUDED' || action === 'FOLDER_INCLUDED') {
+      return;
+    }
+    if (action === 'DELETED' || action === 'EXCLUDED') {
+      if (uri) {
+        this.remoteOpenFiles.delete(CollabEditorManager.uriKey(uri));
+        this.onDidChangeEmitter.fire(undefined);
+      }
+      return;
+    }
+    if (action === 'FOLDER_DELETED' || action === 'FOLDER_EXCLUDED') {
+      if (uri) {
+        const targetKey = CollabEditorManager.uriKey(uri);
+        const sep = process.platform === 'win32' ? '\\' : '/';
+        const prefix = targetKey.endsWith(sep) ? targetKey : targetKey + sep;
+        for (const k of Array.from(this.remoteOpenFiles.keys())) {
+          if (k === targetKey || k.startsWith(prefix)) {
+            this.remoteOpenFiles.delete(k);
+          }
+        }
+        this.onDidChangeEmitter.fire(undefined);
+      }
       return;
     }
     if (action === 'ACTIVATED' || action === 'CLOSED') {

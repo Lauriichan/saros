@@ -36,7 +36,7 @@ public class LspFolder extends LspContainer implements IFolder {
           @Override
           public FileVisitResult visitFile(Path file, BasicFileAttributes attrs)
               throws IOException {
-            Files.deleteIfExists(file);
+            LspFile.deleteWithRetry(file);
             return FileVisitResult.CONTINUE;
           }
 
@@ -45,7 +45,7 @@ public class LspFolder extends LspContainer implements IFolder {
             if (exc != null) {
               throw exc;
             }
-            Files.deleteIfExists(dir);
+            LspFile.deleteWithRetry(dir);
             return FileVisitResult.CONTINUE;
           }
         });
