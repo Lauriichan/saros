@@ -65,6 +65,18 @@ export class SessionContactsProvider
     return this.contacts;
   }
 
+  public getVisibleContacts(): ContactInfo[] {
+    const participantBareJids = new Set(
+      (this.session?.participants ?? []).map((p) =>
+        (p.bareJid || p.jid.split('/')[0]).trim().toLowerCase()
+      )
+    );
+    return this.contacts.filter((c) => {
+      const bare = (c.bareJid || c.jid.split('/')[0]).trim().toLowerCase();
+      return !participantBareJids.has(bare);
+    });
+  }
+
   public updateLocalAppearance(colorHex: string, nickname: string): void {
     const trimmed = nickname.trim();
     if (this.session) {
@@ -129,11 +141,16 @@ export class SessionContactsProvider
       if (!uri || !participant.activeFile || participant.activeFile === uri) {
         participant.activeFile = null;
         participant.activeFileRelative = null;
+        participant.hasNonSharedFileOpen = true;
         this.refresh();
       }
       return;
     }
     if (!uri) {
+      participant.activeFile = null;
+      participant.activeFileRelative = null;
+      participant.hasNonSharedFileOpen = true;
+      this.refresh();
       return;
     }
     participant.activeFile = uri;
@@ -266,7 +283,7 @@ export class SessionContactsProvider
           !p.isLocal &&
           Boolean(p.isFollowed || (followTargetLower && pBareLower === followTargetLower));
         const label = isFollowed ? `${name} (following)` : name;
-        const hasChild = Boolean(p.activeFile || p.hasNonSharedFileOpen);
+        const hasChild = !p.isLocal && Boolean(p.activeFile || p.hasNonSharedFileOpen);
         const item = new vscode.TreeItem(
           label,
           hasChild
@@ -360,7 +377,9 @@ export class SessionContactsProvider
             ? 'saros.contact.canceled'
             : subStatus === 'pending'
             ? 'saros.contact.pending'
-            : 'saros.contact';
+            : c.status === 'ONLINE'
+            ? 'saros.contact.online'
+            : 'saros.contact.offline';
         return item;
       }
       case 'empty-hint': {
@@ -379,7 +398,7 @@ export class SessionContactsProvider
         roots.push({ kind: 'session-root', session: this.session });
       }
       if (this.connectionState === 'CONNECTED') {
-        roots.push({ kind: 'contacts-group', contacts: this.contacts });
+        roots.push({ kind: 'contacts-group', contacts: this.getVisibleContacts() });
       }
       return roots;
     }
@@ -401,6 +420,9 @@ export class SessionContactsProvider
       case 'shared-roots-group':
         return element.folders.map((folder) => ({ kind: 'shared-folder', folder }));
       case 'participant': {
+        if (element.participant.isLocal) {
+          return [];
+        }
         if (element.participant.activeFile) {
           const uri = element.participant.activeFile;
           const label =
@@ -414,10 +436,11 @@ export class SessionContactsProvider
         return [];
       }
       case 'contacts-group': {
-        if (element.contacts.length === 0) {
+        const visible = this.getVisibleContacts();
+        if (visible.length === 0) {
           return [{ kind: 'empty-hint', label: 'No contacts yet.' }];
         }
-        const sorted = [...element.contacts].sort((a, b) => {
+        const sorted = [...visible].sort((a, b) => {
           const aOnline = a.status === 'ONLINE' ? 0 : 1;
           const bOnline = b.status === 'ONLINE' ? 0 : 1;
           if (aOnline !== bOnline) {

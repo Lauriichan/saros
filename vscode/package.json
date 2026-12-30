@@ -2,7 +2,7 @@
   "name": "saros-vscode",
   "displayName": "Saros",
   "description": "Real-time collaborative editing for VS Code and VSCodium powered by Saros.",
-  "version": "0.1.0",
+  "version": "17.0.0",
   "publisher": "saros-project",
   "license": "GPL-2.0-only",
   "repository": {
@@ -165,6 +165,12 @@
         "icon": "media/icons/session_add_contacts_tsk.png"
       },
       {
+        "command": "saros.inviteToSession",
+        "title": "Invite to Session",
+        "category": "Saros",
+        "icon": "media/icons/session_add_contacts_tsk.png"
+      },
+      {
         "command": "saros.openChat",
         "title": "Open Chat",
         "category": "Saros",
@@ -296,7 +302,12 @@
         },
         {
           "command": "saros.shareFolder",
-          "when": "view == saros.sessionContactsView && viewItem =~ /^saros\\.contact(\\.|$)/",
+          "when": "view == saros.sessionContactsView && viewItem == saros.contact.online && !saros.inSession",
+          "group": "1_session@1"
+        },
+        {
+          "command": "saros.inviteToSession",
+          "when": "view == saros.sessionContactsView && viewItem == saros.contact.online && saros.inSession && saros.isHost",
           "group": "1_session@1"
         },
         {

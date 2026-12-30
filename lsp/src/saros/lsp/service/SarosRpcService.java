@@ -359,28 +359,30 @@ public class SarosRpcService {
     }
 
     if (infoManager != null) {
-      infoManager.addInfoListener(
-          (contact, key, value) -> {
-            if (INFO_COLOR_HEX.equals(key) && contact != null) {
-              String bare = contact.getBareJid().toString();
+      infoManager.addJidInfoListener(
+          (jid, key, value) -> {
+            if (INFO_COLOR_HEX.equals(key) && jid != null) {
+              JID bareJid = jid.getBareJID();
+              String bare = bareJid.toString();
               String normalized = Preferences.normalizeHexColor(value);
               if (!normalized.isEmpty()) {
                 remoteColorsByBareJid.put(bare, normalized);
                 if (chatManager != null) {
                   chatManager.updateColor(bare, normalized);
                 }
+                String rosterNick = lookupContactNickname(bare);
                 String nick =
                     preferences != null
-                        ? preferences.getDisplayName(contact.getBareJid(), contactsService)
-                        : contact.getNickname().orElse(null);
+                        ? preferences.getDisplayName(bareJid, contactsService)
+                        : rosterNick;
                 if (chatManager != null && nick != null) {
                   String effectiveNick = nick.equals(bare) ? "" : nick;
                   chatManager.updateNickname(bare, effectiveNick);
                 }
                 String resolvedNick =
-                    preferences != null && !preferences.getRemoteNickname(contact.getBareJid()).isEmpty()
-                        ? preferences.getRemoteNickname(contact.getBareJid())
-                        : contact.getNickname().orElse(null);
+                    preferences != null && !preferences.getRemoteNickname(bareJid).isEmpty()
+                        ? preferences.getRemoteNickname(bareJid)
+                        : rosterNick;
                 bridgeHolder.bridge.notifyColorChanged(
                     new ColorChangedNotification(bare, normalized, resolvedNick, false));
                 pushSessionChanged();
@@ -2341,7 +2343,7 @@ public class SarosRpcService {
     if (params == null || params.uri == null) {
       return CompletableFuture.completedFuture(new EditorOpenResponse(false, false));
     }
-    LspFile file = resolveFileFromUri(params.uri);
+    LspFile file = resolveSharedFileFromUri(params.uri);
     LspEditorManager em = getActiveEditorManager();
     if (file != null && !file.isIgnored() && em != null) {
       em.openLocalDocument(file, params.text, params.eol);
@@ -2351,7 +2353,7 @@ public class SarosRpcService {
   }
 
   public CompletableFuture<OkResponse> editorClose(EditorUriParams params) {
-    LspFile file = params != null ? resolveFileFromUri(params.uri) : null;
+    LspFile file = params != null ? resolveSharedFileFromUri(params.uri) : null;
     LspEditorManager em = getActiveEditorManager();
     if (file != null && em != null) {
       em.closeLocalDocument(file);
@@ -2360,10 +2362,17 @@ public class SarosRpcService {
   }
 
   public CompletableFuture<OkResponse> editorActivate(EditorUriParams params) {
-    LspFile file = params != null ? resolveFileFromUri(params.uri) : null;
     LspEditorManager em = getActiveEditorManager();
-    if (file != null && !file.isIgnored() && em != null) {
-      em.activateLocalDocument(file);
+    if (em != null) {
+      LspFile file =
+          (params != null && params.uri != null && !params.uri.isBlank())
+              ? resolveSharedFileFromUri(params.uri)
+              : null;
+      if (file != null && !file.isIgnored()) {
+        em.activateLocalDocument(file);
+      } else {
+        em.activateLocalDocument(null);
+      }
     }
     return CompletableFuture.completedFuture(new OkResponse(true));
   }
@@ -2372,7 +2381,7 @@ public class SarosRpcService {
     if (params == null || params.uri == null || params.range == null) {
       return CompletableFuture.completedFuture(new OkResponse(false));
     }
-    LspFile file = resolveFileFromUri(params.uri);
+    LspFile file = resolveSharedFileFromUri(params.uri);
     LspEditorManager em = getActiveEditorManager();
     if (file != null && !file.isIgnored() && em != null) {
       em.handleLocalEdit(file, params.range, params.text, params.replacedText);
@@ -2385,7 +2394,7 @@ public class SarosRpcService {
     if (params == null || params.uri == null || params.range == null) {
       return CompletableFuture.completedFuture(new OkResponse(false));
     }
-    LspFile file = resolveFileFromUri(params.uri);
+    LspFile file = resolveSharedFileFromUri(params.uri);
     LspEditorManager em = getActiveEditorManager();
     if (file != null && !file.isIgnored() && em != null) {
       em.handleLocalSelection(file, params.range);
@@ -2398,7 +2407,7 @@ public class SarosRpcService {
     if (params == null || params.uri == null) {
       return CompletableFuture.completedFuture(new OkResponse(false));
     }
-    LspFile file = resolveFileFromUri(params.uri);
+    LspFile file = resolveSharedFileFromUri(params.uri);
     LspEditorManager em = getActiveEditorManager();
     if (file != null && !file.isIgnored() && em != null) {
       em.handleLocalViewport(file, params.startLine, params.endLine);
@@ -2709,12 +2718,27 @@ public class SarosRpcService {
     return standaloneEditorManager;
   }
 
-  private LspFile resolveFileFromUri(String uriStr) {
-    if (workspace == null) {
+  private LspFile resolveSharedFileFromUri(String uriStr) {
+    Path path = parseUriPath(uriStr);
+    if (path == null) {
       return null;
     }
-    Path path = parseUriPath(uriStr);
-    return path != null ? workspace.findFile(path) : null;
+    if (sessionManager != null) {
+      ISarosSession session = sessionManager.getSession();
+      if (session == null) {
+        return null;
+      }
+      LspReferencePoint refPoint = findSharedReferencePoint(session, path);
+      if (refPoint == null) {
+        return null;
+      }
+      Path rel = PathUtils.normalize(refPoint.getLocation().relativize(path));
+      if (rel.toString().isEmpty()) {
+        return null;
+      }
+      return new LspFile(refPoint, rel);
+    }
+    return workspace != null ? workspace.findFile(path) : null;
   }
 
   public CompletableFuture<OkResponse> previewSound(SoundPreviewParams params) {
@@ -2987,20 +3011,20 @@ public class SarosRpcService {
         p.activeFileRelative = em.getActiveFileRelativePathForUser(bare);
         p.hasNonSharedFileOpen = em.hasNonSharedFileOpen(bare);
       }
-      if (!user.isLocal() && p.activeFile == null) {
+      if (user.isLocal()) {
+        p.hasNonSharedFileOpen = false;
+      } else if (p.activeFile == null) {
         UserEditorStateManager stateManager = session.getComponent(UserEditorStateManager.class);
         saros.editor.remote.UserEditorState userState =
             stateManager != null ? stateManager.getState(user) : null;
         EditorState activeState = userState != null ? userState.getActiveEditorState() : null;
-        if (activeState != null) {
-          if (activeState.getFile() != null) {
-            p.activeFile = LspEditorManager.toUri(activeState.getFile());
-            p.activeFileRelative =
-                PathUtils.toPortableString(activeState.getFile().getReferencePointRelativePath());
-            p.hasNonSharedFileOpen = false;
-          } else {
-            p.hasNonSharedFileOpen = true;
-          }
+        if (activeState != null && activeState.getFile() != null) {
+          p.activeFile = LspEditorManager.toUri(activeState.getFile());
+          p.activeFileRelative =
+              PathUtils.toPortableString(activeState.getFile().getReferencePointRelativePath());
+          p.hasNonSharedFileOpen = false;
+        } else {
+          p.hasNonSharedFileOpen = true;
         }
       }
       info.participants.add(p);

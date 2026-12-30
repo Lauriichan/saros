@@ -70,6 +70,7 @@ export class CollabEditorManager implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly applyingRemoteUris = new Set<string>();
   private readonly sharedUris = new Set<string>();
+  private readonly syncedSharedFolders = new Set<string>();
 
   private readonly remoteSelections = new Map<string, RemoteSelectionState>();
   private readonly contributions = new Map<string, ContributionRecord[]>();
@@ -148,17 +149,92 @@ export class CollabEditorManager implements vscode.Disposable {
     this.sessionActive = active;
     if (!active) {
       this.followTargetBareJid = null;
+      this.syncedSharedFolders.clear();
       this.sharedUris.clear();
       this.remoteSelections.clear();
       this.contributions.clear();
       this.disposeAllDecorations();
     } else if (!wasActive) {
-      for (const doc of vscode.workspace.textDocuments) {
-        if (doc.uri.scheme === 'file') {
-          this.handleDocOpen(doc);
-        }
+      void this.syncOpenEditorsForSession();
+    }
+    this.syncNativeSelectionColor();
+  }
+
+  public syncSessionFolders(folderPaths: string[]): void {
+    if (!this.sessionActive || !this.client.isRunning()) {
+      return;
+    }
+    const keys = folderPaths
+      .filter((p) => Boolean(p && p.trim().length > 0))
+      .map((p) => CollabEditorManager.uriKey(vscode.Uri.file(p)));
+    let hasNew = false;
+    for (const k of keys) {
+      if (!this.syncedSharedFolders.has(k)) {
+        hasNew = true;
+        break;
       }
     }
+    if (!hasNew) {
+      return;
+    }
+    for (const k of keys) {
+      this.syncedSharedFolders.add(k);
+    }
+    void this.syncOpenEditorsForSession();
+  }
+
+  private async syncOpenEditorsForSession(): Promise<void> {
+    if (!this.sessionActive || !this.client.isRunning()) {
+      return;
+    }
+    const docs: vscode.TextDocument[] = [];
+    const seen = new Set<string>();
+    const addDoc = (doc: vscode.TextDocument | undefined) => {
+      if (!doc || doc.uri.scheme !== 'file') {
+        return;
+      }
+      const key = CollabEditorManager.uriKey(doc.uri);
+      if (!seen.has(key)) {
+        seen.add(key);
+        docs.push(doc);
+      }
+    };
+    for (const doc of vscode.workspace.textDocuments) {
+      addDoc(doc);
+    }
+    addDoc(vscode.window.activeTextEditor?.document);
+
+    await Promise.all(docs.map((d) => this.openDocumentInLsp(d).catch(() => false)));
+
+    if (!this.sessionActive || !this.client.isRunning()) {
+      return;
+    }
+
+    const active = vscode.window.activeTextEditor;
+    if (active && active.document.uri.scheme === 'file') {
+      const uri = active.document.uri.toString();
+      await this.client.editorActivate(uri).catch(() => undefined);
+      if (this.isFileShared(active.document.uri)) {
+        const sel = active.selections[0];
+        if (sel) {
+          const range: LspRange = {
+            start: { line: sel.start.line, character: sel.start.character },
+            end: { line: sel.end.line, character: sel.end.character },
+          };
+          await this.client.editorSelection(uri, range).catch(() => undefined);
+        }
+        const visible = active.visibleRanges[0];
+        if (visible) {
+          await this.client
+            .editorViewport(uri, visible.start.line, visible.end.line)
+            .catch(() => undefined);
+        }
+        this.applyDecorationsForEditor(active);
+      }
+    } else if (active || vscode.window.visibleTextEditors.length === 0) {
+      await this.client.editorActivate(null).catch(() => undefined);
+    }
+
     this.syncNativeSelectionColor();
   }
 
@@ -217,13 +293,26 @@ export class CollabEditorManager implements vscode.Disposable {
     const targetKey = CollabEditorManager.uriKey(targetUri);
     const sep = process.platform === 'win32' ? '\\' : '/';
     const prefix = targetKey.endsWith(sep) ? targetKey : targetKey + sep;
+    const active = vscode.window.activeTextEditor;
+    const activeKey =
+      active && active.document.uri.scheme === 'file'
+        ? CollabEditorManager.uriKey(active.document.uri)
+        : null;
     for (const doc of vscode.workspace.textDocuments) {
       if (doc.uri.scheme !== 'file') {
         continue;
       }
       const docKey = CollabEditorManager.uriKey(doc.uri);
       if (docKey === targetKey || docKey.startsWith(prefix)) {
-        this.handleDocOpen(doc);
+        const isActive = activeKey !== null && docKey === activeKey;
+        const promise = this.openDocumentInLsp(doc);
+        if (isActive) {
+          void promise
+            .then(() => this.client.editorActivate(doc.uri.toString()))
+            .catch(() => undefined);
+        } else {
+          void promise.catch(() => undefined);
+        }
       }
     }
     this.syncNativeSelectionColor();
@@ -258,6 +347,18 @@ export class CollabEditorManager implements vscode.Disposable {
         this.contributionDecorationSigs.delete(contribKey);
       }
     }
+    const active = vscode.window.activeTextEditor;
+    if (
+      active &&
+      active.document.uri.scheme === 'file' &&
+      this.sessionActive &&
+      this.client.isRunning()
+    ) {
+      const activeKey = CollabEditorManager.uriKey(active.document.uri);
+      if (activeKey === targetKey || activeKey.startsWith(prefix)) {
+        void this.client.editorActivate(null).catch(() => undefined);
+      }
+    }
     this.reapplyAllDecorations();
     this.syncNativeSelectionColor();
   }
@@ -278,22 +379,39 @@ export class CollabEditorManager implements vscode.Disposable {
     return this.sessionActive && this.sharedUris.has(CollabEditorManager.uriKey(rawOrUri));
   }
 
-  private handleDocOpen(doc: vscode.TextDocument): void {
+  private async openDocumentInLsp(doc: vscode.TextDocument): Promise<boolean> {
     if (!this.sessionActive || doc.uri.scheme !== 'file' || !this.client.isRunning()) {
-      return;
+      return false;
     }
     const uri = doc.uri.toString();
     const key = CollabEditorManager.uriKey(doc.uri);
     const eol = doc.eol === vscode.EndOfLine.CRLF ? 'CRLF' : 'LF';
-    void this.client
-      .editorOpen(uri, normalizeToLf(doc.getText()), eol)
-      .then((res) => {
-        if (res.shared) {
-          this.sharedUris.add(key);
-          this.syncNativeSelectionColor();
-        }
-      })
-      .catch(() => undefined);
+    const res = await this.client.editorOpen(uri, normalizeToLf(doc.getText()), eol);
+    if (res.shared) {
+      this.sharedUris.add(key);
+      this.syncNativeSelectionColor();
+    }
+    return Boolean(res.shared);
+  }
+
+  private handleDocOpen(doc: vscode.TextDocument): void {
+    const promise = this.openDocumentInLsp(doc);
+    if (vscode.window.activeTextEditor?.document === doc) {
+      void promise
+        .then(() => {
+          if (
+            this.sessionActive &&
+            this.client.isRunning() &&
+            vscode.window.activeTextEditor?.document === doc
+          ) {
+            return this.client.editorActivate(doc.uri.toString());
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
+    } else {
+      void promise.catch(() => undefined);
+    }
   }
 
   private handleDocClose(doc: vscode.TextDocument): void {
@@ -308,12 +426,41 @@ export class CollabEditorManager implements vscode.Disposable {
 
   private handleActiveEditor(editor: vscode.TextEditor | undefined): void {
     this.syncNativeSelectionColor();
-    if (!editor || editor.document.uri.scheme !== 'file') {
+    if (!editor) {
+      if (
+        this.sessionActive &&
+        this.client.isRunning() &&
+        vscode.window.visibleTextEditors.length === 0
+      ) {
+        void this.client.editorActivate(null).catch(() => undefined);
+      }
+      return;
+    }
+    if (editor.document.uri.scheme !== 'file') {
+      if (this.sessionActive && this.client.isRunning()) {
+        void this.client.editorActivate(null).catch(() => undefined);
+      }
       return;
     }
     const uri = editor.document.uri.toString();
+    const key = CollabEditorManager.uriKey(editor.document.uri);
     if (this.sessionActive && this.client.isRunning()) {
-      void this.client.editorActivate(uri).catch(() => undefined);
+      if (!this.sharedUris.has(key)) {
+        void this.openDocumentInLsp(editor.document)
+          .then(() => {
+            if (
+              this.sessionActive &&
+              this.client.isRunning() &&
+              vscode.window.activeTextEditor?.document === editor.document
+            ) {
+              return this.client.editorActivate(uri);
+            }
+            return undefined;
+          })
+          .catch(() => undefined);
+      } else {
+        void this.client.editorActivate(uri).catch(() => undefined);
+      }
     }
     this.applyDecorationsForEditor(editor);
   }

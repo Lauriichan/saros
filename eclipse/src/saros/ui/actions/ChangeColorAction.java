@@ -16,9 +16,9 @@ import org.eclipse.ui.IWorkbenchPart;
 import saros.SarosPluginContext;
 import saros.annotations.Component;
 import saros.communication.InfoManager;
-import saros.communication.InfoManager.InfoListener;
+import saros.communication.InfoManager.JidInfoListener;
 import saros.editor.annotations.SarosAnnotation;
-import saros.net.xmpp.contact.XMPPContact;
+import saros.net.xmpp.JID;
 import saros.net.xmpp.contact.XMPPContactsService;
 import saros.preferences.PreferenceConstants;
 import saros.preferences.Preferences;
@@ -57,7 +57,7 @@ public final class ChangeColorAction extends Action implements Disposable {
         }
       };
 
-  private final InfoListener remoteColorListener = this::handleRemoteInfoChanged;
+  private final JidInfoListener remoteColorListener = this::handleRemoteInfoChanged;
 
   private final ISessionListener sessionListener =
       new ISessionListener() {
@@ -144,7 +144,7 @@ public final class ChangeColorAction extends Action implements Disposable {
           PreferenceConstants.USER_COLOR_HEX_KEY, savedHex.isEmpty() ? null : savedHex);
     }
     if (infoManager != null) {
-      infoManager.addInfoListener(remoteColorListener);
+      infoManager.addJidInfoListener(remoteColorListener);
     }
 
     updateToolbarSwatch();
@@ -300,8 +300,8 @@ public final class ChangeColorAction extends Action implements Disposable {
     }
   }
 
-  private void handleRemoteInfoChanged(XMPPContact contact, String key, String value) {
-    if (!PreferenceConstants.USER_COLOR_HEX_KEY.equals(key) || contact == null) {
+  private void handleRemoteInfoChanged(JID jid, String key, String value) {
+    if (!PreferenceConstants.USER_COLOR_HEX_KEY.equals(key) || jid == null) {
       return;
     }
 
@@ -310,7 +310,7 @@ public final class ChangeColorAction extends Action implements Disposable {
       return;
     }
 
-    String baseJid = contact.getBareJid().getBase();
+    String baseJid = jid.getBase();
     for (User user : session.getUsers()) {
       if (!user.isLocal() && baseJid.equalsIgnoreCase(user.getJID().getBase())) {
         int colorId = user.getColorID();
@@ -342,7 +342,7 @@ public final class ChangeColorAction extends Action implements Disposable {
       sessionManager.removeSessionLifecycleListener(sessionLifecycleListener);
     }
     if (infoManager != null) {
-      infoManager.removeInfoListener(remoteColorListener);
+      infoManager.removeJidInfoListener(remoteColorListener);
     }
   }
 }

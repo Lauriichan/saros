@@ -336,9 +336,9 @@ public final class ChatControl extends Composite {
     setLayout(new FillLayout());
 
     sashForm = new SashForm(this, SWT.VERTICAL);
-    sashForm.setSashWidth(2);
+    sashForm.setSashWidth(3);
     IRCStyleChatDisplay.applyThemeColors(this);
-    IRCStyleChatDisplay.applyThemeColors(sashForm);
+    IRCStyleChatDisplay.applySeparatorTheme(sashForm);
 
     chatDisplay = new IRCStyleChatDisplay(sashForm, SWT.NONE);
 

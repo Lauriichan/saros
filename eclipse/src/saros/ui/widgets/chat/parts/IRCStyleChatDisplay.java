@@ -10,6 +10,7 @@ import java.util.Date;
 import java.util.List;
 import org.eclipse.swt.SWT;
 import org.eclipse.swt.custom.CTabFolder;
+import org.eclipse.swt.custom.SashForm;
 import org.eclipse.swt.custom.StyleRange;
 import org.eclipse.swt.custom.StyledText;
 import org.eclipse.swt.graphics.Color;
@@ -19,6 +20,7 @@ import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Display;
+import org.eclipse.swt.widgets.Sash;
 import saros.editor.annotations.SarosAnnotation;
 import saros.net.xmpp.JID;
 import saros.ui.util.SWTUtils;
@@ -46,6 +48,11 @@ public class IRCStyleChatDisplay extends Composite implements IChatDisplay {
   static final RGB LIGHT_BG_RGB = new RGB(255, 255, 255);
   static final RGB LIGHT_BODY_FG_RGB = new RGB(30, 30, 30);
   static final RGB LIGHT_MUTED_FG_RGB = new RGB(115, 115, 115);
+
+  static final RGB DARK_SEPARATOR_RGB = new RGB(92, 92, 98);
+  static final RGB LIGHT_SEPARATOR_RGB = new RGB(196, 196, 200);
+
+  private static final String SASH_PAINTED_KEY = "saros.sashPainted";
 
   private final StyledText display;
   private final List<ChatEntry> entries = new ArrayList<>();
@@ -158,6 +165,83 @@ public class IRCStyleChatDisplay extends Composite implements IChatDisplay {
           if (!bg.isDisposed()) bg.dispose();
           if (!fg.isDisposed()) fg.dispose();
         });
+  }
+
+  /**
+   * Styles a {@link SashForm} divider with a theme-aware contrasting color and paints each {@link
+   * Sash} child directly so Eclipse Dark CSS or Win32 native themes cannot wash it out.
+   */
+  public static void applySeparatorTheme(final SashForm sashForm) {
+    if (sashForm == null || sashForm.isDisposed()) {
+      return;
+    }
+    final Color[] sepHolder = new Color[1];
+    final Runnable apply =
+        () -> {
+          if (sashForm.isDisposed()) {
+            return;
+          }
+          boolean dark = isDarkTheme(sashForm);
+          RGB targetRgb = dark ? DARK_SEPARATOR_RGB : LIGHT_SEPARATOR_RGB;
+          Color oldColor = sepHolder[0];
+          Color activeColor = oldColor;
+          boolean replaced = false;
+          if (activeColor == null
+              || activeColor.isDisposed()
+              || !targetRgb.equals(activeColor.getRGB())) {
+            activeColor = new Color(sashForm.getDisplay(), targetRgb);
+            sepHolder[0] = activeColor;
+            replaced = true;
+          }
+          sashForm.setBackground(activeColor);
+          final Color paintColor = activeColor;
+          for (Control child : sashForm.getChildren()) {
+            if (child instanceof Sash && !child.isDisposed()) {
+              if (!Boolean.TRUE.equals(child.getData(SASH_PAINTED_KEY))) {
+                child.setData(SASH_PAINTED_KEY, Boolean.TRUE);
+                child.addListener(
+                    SWT.Paint,
+                    e -> {
+                      Color c = sepHolder[0];
+                      if (c == null || c.isDisposed() || child.isDisposed()) {
+                        return;
+                      }
+                      Point size = child.getSize();
+                      e.gc.setBackground(c);
+                      e.gc.fillRectangle(0, 0, size.x, size.y);
+                    });
+              }
+              if (!paintColor.equals(child.getBackground())) {
+                child.setBackground(paintColor);
+              }
+              child.redraw();
+            }
+          }
+          if (replaced && oldColor != null && !oldColor.isDisposed()) {
+            oldColor.dispose();
+          }
+        };
+
+    apply.run();
+    sashForm.addListener(SWT.Skin, e -> apply.run());
+    sashForm.addListener(SWT.Resize, e -> apply.run());
+    sashForm.addDisposeListener(
+        e -> {
+          Color oldColor = sepHolder[0];
+          sepHolder[0] = null;
+          if (oldColor != null && !oldColor.isDisposed()) {
+            oldColor.dispose();
+          }
+        });
+    Display display = sashForm.getDisplay();
+    if (display != null && !display.isDisposed()) {
+      display.asyncExec(
+          () -> {
+            if (!sashForm.isDisposed()) {
+              apply.run();
+            }
+          });
+    }
   }
 
   private void refreshPalette() {

@@ -1,4 +1,5 @@
 val versionQualifier = ext.get("versionQualifier")
+val sarosVersion = ext.get("sarosVersion") as String
 
 configurations {
     val testConfig by getting {}
@@ -22,7 +23,7 @@ sourceSets {
 }
 
 tasks.jar {
-    val jarVersion = "0.1.0$versionQualifier"
+    val jarVersion = "$sarosVersion$versionQualifier"
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes(mutableMapOf(

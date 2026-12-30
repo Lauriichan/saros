@@ -50,6 +50,7 @@ import saros.preferences.PreferenceConstants;
 import saros.preferences.Preferences;
 import saros.session.AbstractActivityProducer;
 import saros.session.ISarosSession;
+import saros.session.ISessionListener;
 import saros.session.User;
 import saros.util.LineSeparatorNormalizationUtil;
 
@@ -72,6 +73,8 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
   private volatile Preferences preferences;
   private volatile XMPPContactsService contactsService;
   private final Map<IFile, DocumentBuffer> openBuffers = new ConcurrentHashMap<>();
+  private final Map<IFile, TextSelection> localSelections = new ConcurrentHashMap<>();
+  private final Map<IFile, LineRange> localViewports = new ConcurrentHashMap<>();
   private final Map<String, String> remoteActiveFiles = new ConcurrentHashMap<>();
   private final Map<String, IFile> remoteActiveFileObjects = new ConcurrentHashMap<>();
   private final Map<String, Boolean> remoteNonSharedFiles = new ConcurrentHashMap<>();
@@ -83,6 +86,14 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
   private volatile String followTargetJid;
   private volatile IFile locallyActiveFile;
   private volatile Runnable onRemoteEditorStateChanged;
+
+  private final ISessionListener sessionListener =
+      new ISessionListener() {
+        @Override
+        public void userFinishedResourceNegotiation(User user) {
+          sendAwarenessInformation(user);
+        }
+      };
 
   public static final class DocumentBuffer {
     private String content;
@@ -171,19 +182,51 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
   public void start() {
     if (session != null) {
       session.addActivityProducer(this);
+      session.addListener(sessionListener);
     }
   }
 
   public void stop() {
     if (session != null) {
+      session.removeListener(sessionListener);
       session.removeActivityProducer(this);
     }
     openBuffers.clear();
+    localSelections.clear();
+    localViewports.clear();
     remoteActiveFiles.clear();
     remoteActiveFileObjects.clear();
     remoteNonSharedFiles.clear();
     remoteCursorPositions.clear();
     remoteFsEchoUntilMs.clear();
+  }
+
+  /**
+   * Re-broadcasts locally open editors (plus cached viewport/selection) and the currently active
+   * editor (or {@code null} when a non-shared file or no editor is active) to a joining peer.
+   */
+  public void sendAwarenessInformation(User user) {
+    if (session == null || user == null) {
+      return;
+    }
+    User local = session.getLocalUser();
+    if (local == null || user.equals(local)) {
+      return;
+    }
+    for (IFile openFile : openBuffers.keySet()) {
+      fireActivity(new EditorActivity(local, EditorActivity.Type.ACTIVATED, openFile));
+      LineRange viewport = localViewports.get(openFile);
+      if (viewport != null) {
+        fireActivity(
+            new ViewportActivity(
+                local, viewport.getStartLine(), viewport.getNumberOfLines(), openFile));
+      }
+      TextSelection selection = localSelections.get(openFile);
+      if (selection != null) {
+        fireActivity(new TextSelectionActivity(local, selection, openFile));
+      }
+    }
+    fireActivity(new EditorActivity(local, EditorActivity.Type.ACTIVATED, locallyActiveFile));
   }
 
   /** Marks a path as modified by an incoming remote activity to suppress echo loops. */
@@ -263,15 +306,6 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
       sep = TextPositionUtils.guessLineSeparator(content);
     }
     openBuffers.put(file, new DocumentBuffer(content, sep));
-    locallyActiveFile = file;
-    if (session != null) {
-      User local = session.getLocalUser();
-      String bare = local.getJID().getBareJID().toString();
-      fireActivity(new EditorActivity(local, EditorActivity.Type.ACTIVATED, file));
-      remoteActiveFiles.put(bare, toUri(file));
-      remoteActiveFileObjects.put(bare, file);
-      remoteNonSharedFiles.put(bare, false);
-    }
   }
 
   public void closeLocalDocument(IFile file) {
@@ -279,6 +313,8 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
       return;
     }
     openBuffers.remove(file);
+    localSelections.remove(file);
+    localViewports.remove(file);
     if (file.equals(locallyActiveFile)) {
       locallyActiveFile = null;
     }
@@ -290,22 +326,37 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
         remoteActiveFiles.remove(bare);
         remoteActiveFileObjects.remove(bare);
         remoteCursorPositions.remove(bare);
+        remoteNonSharedFiles.put(bare, true);
+        notifyRemoteEditorStateChanged();
       }
     }
   }
 
   public void activateLocalDocument(IFile file) {
-    if (file == null) {
+    locallyActiveFile = file;
+    if (session == null) {
       return;
     }
-    locallyActiveFile = file;
-    if (session != null) {
-      User local = session.getLocalUser();
-      String bare = local.getJID().getBareJID().toString();
-      fireActivity(new EditorActivity(local, EditorActivity.Type.ACTIVATED, file));
-      remoteActiveFiles.put(bare, toUri(file));
-      remoteActiveFileObjects.put(bare, file);
-      remoteNonSharedFiles.put(bare, false);
+    User local = session.getLocalUser();
+    String bare = local.getJID().getBareJID().toString();
+    if (file == null) {
+      String prevUri = remoteActiveFiles.remove(bare);
+      remoteActiveFileObjects.remove(bare);
+      remoteCursorPositions.remove(bare);
+      boolean prevNonShared = Boolean.TRUE.equals(remoteNonSharedFiles.put(bare, true));
+      fireActivity(new EditorActivity(local, EditorActivity.Type.ACTIVATED, null));
+      if (prevUri != null || !prevNonShared) {
+        notifyRemoteEditorStateChanged();
+      }
+      return;
+    }
+    String nextUri = toUri(file);
+    String prevUri = remoteActiveFiles.put(bare, nextUri);
+    remoteActiveFileObjects.put(bare, file);
+    boolean prevNonShared = Boolean.TRUE.equals(remoteNonSharedFiles.put(bare, false));
+    fireActivity(new EditorActivity(local, EditorActivity.Type.ACTIVATED, file));
+    if (!Objects.equals(prevUri, nextUri) || prevNonShared) {
+      notifyRemoteEditorStateChanged();
     }
   }
 
@@ -328,6 +379,9 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
     buffer.setContent(after, buffer.getLineSeparator());
 
     if (session != null) {
+      if (!file.equals(locallyActiveFile)) {
+        activateLocalDocument(file);
+      }
       String normInserted = DocumentPositionConverter.normalizeToLf(inserted);
       String normReplaced = DocumentPositionConverter.normalizeToLf(actualReplaced);
       TextPosition startPos = new TextPosition(range.start.line, range.start.character);
@@ -347,6 +401,14 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
         new TextSelection(
             new TextPosition(range.start.line, range.start.character),
             new TextPosition(range.end.line, range.end.character));
+    localSelections.put(file, selection);
+    boolean wasOpen = openBuffers.containsKey(file);
+    if (!wasOpen) {
+      getOrLoadBuffer(file);
+    }
+    if (!file.equals(locallyActiveFile) || !wasOpen) {
+      activateLocalDocument(file);
+    }
     fireActivity(new TextSelectionActivity(session.getLocalUser(), selection, file));
   }
 
@@ -355,6 +417,10 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
       return;
     }
     int count = Math.max(1, endLine - startLine + 1);
+    localViewports.put(file, new LineRange(startLine, count));
+    if (!openBuffers.containsKey(file)) {
+      getOrLoadBuffer(file);
+    }
     fireActivity(new ViewportActivity(session.getLocalUser(), startLine, count, file));
   }
 
@@ -477,6 +543,7 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
         remoteActiveFiles.remove(userJid);
         remoteActiveFileObjects.remove(userJid);
         remoteCursorPositions.remove(userJid);
+        remoteNonSharedFiles.put(userJid, true);
       }
     } else if (uri != null) {
       remoteActiveFiles.put(userJid, uri);
@@ -505,6 +572,17 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
     DocumentBuffer buf = openBuffers.remove(oldFile);
     if (buf != null && newFile != null) {
       openBuffers.put(newFile, buf);
+    }
+    TextSelection sel = localSelections.remove(oldFile);
+    if (sel != null && newFile != null) {
+      localSelections.put(newFile, sel);
+    }
+    LineRange vp = localViewports.remove(oldFile);
+    if (vp != null && newFile != null) {
+      localViewports.put(newFile, vp);
+    }
+    if (oldFile != null && oldFile.equals(locallyActiveFile)) {
+      locallyActiveFile = newFile;
     }
   }
 
@@ -545,6 +623,10 @@ public class LspEditorManager extends AbstractActivityProducer implements IEdito
   @Override
   public void closeEditor(IFile file) {
     openBuffers.remove(file);
+    if (file != null) {
+      localSelections.remove(file);
+      localViewports.remove(file);
+    }
   }
 
   @Override

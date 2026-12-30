@@ -1,197 +1,203 @@
-# Architektur & Spezifikation: `saros.core`
+# Architecture & Specification: `saros.core`
 
-> Ist-Spezifikation des plattformneutralen Kernmoduls **`saros.core`** (`Bundle-SymbolicName: saros.core`, `Bundle-Version: 0.2.0`), das von **Eclipse 2026-12**, **IntelliJ IDEA 2026.3**, **VS Code / VSCodium** (über `saros.lsp`) sowie dem geplanten **Standalone-Server** gemeinsam genutzt wird.
+> As-built specification of the platform-neutral core module **`saros.core`** (`Bundle-SymbolicName: saros.core`, `Bundle-Version: 17.0.0`), shared by **Eclipse 2026-12**, **IntelliJ IDEA 2026.3**, **VS Code / VSCodium** (via `saros.lsp`), and the planned **Standalone Server**.
 >
-> *Geplante Erweiterungen und übergreifende Konzepte sind getrennt dokumentiert in [`IDE_CONCEPT.md`](IDE_CONCEPT.md), [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md) und [`../server/CONCEPT.md`](../server/CONCEPT.md).*
+> *Planned extensions and cross-cutting concepts are documented separately in [`IDE_CONCEPT.md`](IDE_CONCEPT.md), [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md), and [`../server/CONCEPT.md`](../server/CONCEPT.md).*
 
-## Inhalt
-1. [Überblick & Plattform-Architektur](#1-überblick--plattform-architektur)
-2. [XMPP-Netzwerk & Relay-Only-Transport](#2-xmpp-netzwerk--relay-only-transport)
-3. [Accounts, Kontakte & Subscriptions](#3-accounts-kontakte--subscriptions)
-4. [Session-, Jupiter/OT-, Verhandlungs- & Konsistenz-Engine](#4-session--jupiterot--verhandlungs---konsistenz-engine)
-5. [Dateisystem-Abstraktion & Selektive Synchronisation](#5-dateisystem-abstraktion--selektive-synchronisation)
-6. [Präferenzen, Identität, Farben, Disambiguierung & Sounds](#6-präferenzen-identität-farben-disambiguierung--sounds)
-7. [Chat & Dateiübertragung](#7-chat--dateiübertragung)
-8. [Verweise auf verwandte Spezifikationen](#8-verweise-auf-verwandte-spezifikationen)
+## Table of Contents
+1. [Overview & Platform Architecture](#1-overview--platform-architecture)
+2. [XMPP Networking & Relay-Only Transport](#2-xmpp-networking--relay-only-transport)
+3. [Accounts, Contacts & Subscriptions](#3-accounts-contacts--subscriptions)
+4. [Session, Jupiter/OT, Negotiation & Consistency Engine](#4-session-jupiterot-negotiation--consistency-engine)
+5. [Filesystem Abstraction & Selective Synchronization](#5-filesystem-abstraction--selective-synchronization)
+6. [Preferences, Identity, Colors, Disambiguation & Sounds](#6-preferences-identity-colors-disambiguation--sounds)
+7. [Chat & File Transfer](#7-chat--file-transfer)
+8. [Related Specifications](#8-related-specifications)
 
 ---
 
-## 1. Überblick & Plattform-Architektur
+## 1. Overview & Platform Architecture
 
-### 1.1 Laufzeit & Build-Grundlagen
-- **Laufzeitumgebung:** Java 25 (`Bundle-RequiredExecutionEnvironment: JavaSE-25`, `sourceCompatibility = targetCompatibility = JavaVersion.VERSION_25`).
-- **Build-System:** Gradle **`9.9.4`** (Multi-Project-Build über `settings.gradle.kts` mit Prefix `saros.*`: `:saros.core`, `:saros.eclipse`, `:saros.intellij`, `:saros.lsp`, `:saros.server`, `:saros.stf`, `:saros.stf.test`).
-- **Kern-Artefakt & Version:** `saros.core` (`core_version = "0.2.0"` in `core/META-INF/MANIFEST.MF`). `core/build.gradle.kts` nutzt `java-library` sowie das OSGi-Bundle-Plugin (`saros.gradle.eclipse.plugin`) und stellt sowohl das OSGi-Bundle-JAR (inkl. eingebetteter `releaseDep`-Bibliotheken unter `lib/`) als auch `:saros.core:plainJar` bereit.
-- **Zentrale eingebettete Abhängigkeiten:** Smack `3.4.1` / `smackx-3.4.1` (inkl. lokaler Patches unter `core/patches/`), reloziertes PicoContainer `2.11.2`, XStream `1.4.19`, Log4j2 `2.18.0` (inkl. Log4j-1.2-Bridge), Commons IO/Lang3/Codec, `jmdns`, `xpp3`, `libidn` und `weupnp`.
+### 1.1 Runtime & Build Foundations
+- **Runtime environment:** Java 25 (`Bundle-RequiredExecutionEnvironment: JavaSE-25`, `sourceCompatibility = targetCompatibility = JavaVersion.VERSION_25`).
+- **Build system:** Gradle **`9.9.4`** (multi-project build configured in `settings.gradle.kts` with prefix `saros.*`: `:saros.core`, `:saros.eclipse`, `:saros.intellij`, `:saros.lsp`, `:saros.server`, `:saros.stf`, `:saros.stf.test`).
+- **Core artifact & version:** `saros.core` (`core_version = "17.0.0"` in `core/META-INF/MANIFEST.MF`). `core/build.gradle.kts` applies `java-library` and the OSGi bundle plugin (`saros.gradle.eclipse.plugin`), exposing both the OSGi bundle JAR (with bundled `releaseDep` libraries under `lib/`) and `:saros.core:plainJar`.
+- **Key bundled dependencies:** Smack `3.4.1` / `smackx-3.4.1` (with local patches under `core/patches/`), relocated PicoContainer `2.11.2`, XStream `1.4.19`, Log4j2 `2.18.0` (including the Log4j 1.2 bridge), Commons IO/Lang3/Codec, `jmdns`, `xpp3`, `libidn`, and `weupnp`.
 
-### 1.2 Dependency Injection (PicoContainer) & Context-Trennung
-Die Kernarchitektur trennt strikt zwischen langlebigem **Anwendungs-Kontext** und sitzungsgebundenem **Session-Kontext**:
+### 1.2 Dependency Injection (PicoContainer) & Context Separation
+The core architecture strictly separates the long-lived **application context** from the per-session **session context**:
 
-| Ebene | Zentrale Klasse | Aufgabe |
+| Layer | Central Class | Responsibility |
 |---|---|---|
-| Container-Verwaltung | `ContainerContext` | Initialisiert PicoContainer (Caching + Lifecycle, `ConstructorInjection` + `AnnotatedFieldInjection`), lädt Paket-Extension-Provider (`installPacketExtensionProviders()`), initialisiert `XMPPAccountStore` (`~/.saros/config.dat` + optionalen `IPreferenceStore`) und erstellt Kind-Container für Sessions. |
-| Globaler Core-Kontext | `CoreContextFactory` | Registriert plattformneutrale Singletons: `ConnectionHandler`, `InfoManager`, `VersionManager`, `MultiUserChatService`, `SingleUserChatService`, `SarosSessionManager`, `XMPPAccountStore`, `ColorIDSetStorage`, `SessionNegotiationFactory`, `AdditionalResourceDataFactory`, Negotiation-Hooks (`SessionNegotiationHookManager`, `ColorNegotiationHook`, `ResourceNegotiationTypeHook`), Netzwerk-Layer (`XMPPConnectionService`, `DataTransferManager`, `IBBStreamService`, `Socks5StreamService`, `XMPPReceiver`, `XMPPTransmitter`, `SubscriptionHandler`, `XMPPContactsService`, `XMPPFileTransferManager`), `RemoteProgressManager`, `DispatchThreadContext` und Observables (`FileReplacementInProgressObservable`, `IsInconsistentObservable`). |
-| Session-Kontext | `SarosCoreSessionContextFactory` | Erstellt je aktiver Session die sitzungsgebundenen Komponenten (teilweise rollenspezifisch für Host vs. Client): `ResourceNegotiationFactory`, `ConcurrentDocumentServer` (Host) / `ConcurrentDocumentClient`, `HeartbeatDispatcher`, `ServerSessionTimeoutHandler` / `ClientSessionTimeoutHandler`, `ConsistencyWatchdogServer` + `ConsistencyWatchdogHandler` (Host) / `ConsistencyWatchdogClient`, XStream-Converter (`ResourceTransportWrapperConverter`, `UserConverter`), `ActivityHandler`, `ActivitySequencer`, `ChangeColorManager`, `DeletionAcknowledgmentDispatcher`, `FollowModeManager`, `FollowModeBroadcaster`, `LeaveAndKickHandler`, `PermissionManager`, `StopManager`, `UserEditorStateManager` und `UserInformationHandler`. Plattform-spezifische Komponenten werden in Subklassen über `createNonCoreComponents(...)` ergänzt. |
+| Container lifecycle | `ContainerContext` | Initializes PicoContainer (caching + lifecycle, `ConstructorInjection` + `AnnotatedFieldInjection`), registers packet extension providers (`installPacketExtensionProviders()`), initializes `XMPPAccountStore` (`~/.saros/config.dat` + optional `IPreferenceStore`), and creates child containers for sessions. |
+| Global core context | `CoreContextFactory` | Registers platform-neutral singletons: `ConnectionHandler`, `InfoManager`, `VersionManager`, `MultiUserChatService`, `SingleUserChatService`, `SarosSessionManager`, `XMPPAccountStore`, `ColorIDSetStorage`, `SessionNegotiationFactory`, `AdditionalResourceDataFactory`, negotiation hooks (`SessionNegotiationHookManager`, `ColorNegotiationHook`, `ResourceNegotiationTypeHook`), networking layer (`XMPPConnectionService`, `DataTransferManager`, `IBBStreamService`, `Socks5StreamService`, `XMPPReceiver`, `XMPPTransmitter`, `SubscriptionHandler`, `XMPPContactsService`, `XMPPFileTransferManager`), `RemoteProgressManager`, `DispatchThreadContext`, and observables (`FileReplacementInProgressObservable`, `IsInconsistentObservable`). |
+| Session context | `SarosCoreSessionContextFactory` | Creates session-scoped components for each active session (partially role-specific for host vs. client): `ResourceNegotiationFactory`, `ConcurrentDocumentServer` (host) / `ConcurrentDocumentClient`, `HeartbeatDispatcher`, `ServerSessionTimeoutHandler` / `ClientSessionTimeoutHandler`, `ConsistencyWatchdogServer` + `ConsistencyWatchdogHandler` (host) / `ConsistencyWatchdogClient`, XStream converters (`ResourceTransportWrapperConverter`, `UserConverter`), `ActivityHandler`, `ActivitySequencer`, `ChangeColorManager`, `DeletionAcknowledgmentDispatcher`, `FollowModeManager`, `FollowModeBroadcaster`, `LeaveAndKickHandler`, `PermissionManager`, `SessionInfoExchange`, `StopManager`, `UserEditorStateManager`, and `UserInformationHandler`. Platform-specific components are added by subclasses via `createNonCoreComponents(...)`. |
 
-### 1.3 Threading- & UI-Abstraktion (`UISynchronizer`)
-`saros.core` besitzt keinerlei Abhängigkeit auf SWT, Swing oder VS-Code-APIs. Sämtliche UI-Thread-Übergänge erfolgen über das Interface **`UISynchronizer`**:
-- `asyncExec(Runnable)` — asynchrones Ausführen auf dem jeweiligen Plattform-UI-Thread (SWT-Display, Swing-EDT bzw. `saros-lsp-ui`).
-- `syncExec(Runnable)` — synchrones Blockieren bis zum Abschluss auf dem UI-Thread.
-- `isUIThread()` — Prüfung, ob der aktuelle Thread der UI-Thread ist.
-
----
-
-## 2. XMPP-Netzwerk & Relay-Only-Transport
-
-### 2.1 XMPP-Grundlage & Verbindungs-Fassade
-- **Smack-Basis:** `XMPPConnectionService` verwaltet Lebenszyklus, Login, Roster-Subscription-Modus (`manual`), `EntityCapsManager` (`XMPP_CLIENT_IDENTIFIER = "https://saros-project.org"`), Paket-Antworttimeout (`30000 ms` Default über `saros.net.smack.PACKET_REPLAY_TIMEOUT`) und Listener-Benachrichtigungen (`ConnectionState`: `NOT_CONNECTED`, `CONNECTING`, `CONNECTED`, `DISCONNECTING`, `ERROR`).
-- **`ConnectionHandler`:** Die empfohlene Fassade für UI- und Client-Komponenten. Kapselt `connect(account, failSilently)` / `disconnect()`, parallele Connect/Disconnect-Sperren, `IConnectingFailureCallback`-Fehlermeldungen, `IConnectionStateListener` sowie die Auswahl des aktiven Transport-Dienstes (`IBB_SERVICE` vs. alle aktiven Relay-Dienste).
-
-### 2.2 Strikte Relay-Only-Architektur
-Dieser Fork betreibt sämtliche Datenübertragungen **ausschließlich über den XMPP-Server (relay-only)** — ohne direkte Peer-to-Peer-Verbindungen:
-- **Hard-deaktiviert in `XMPPConnectionService.configure(...)`:**
-  - `isProxyEnabled = false` (**kein lokaler SOCKS5-Proxy**)
-  - `gatewayDeviceID = null`, `useExternalGatewayDeviceAddress = false` (**kein UPnP-Port-Mapping / keine externe Gateway-IP**)
-  - `stunServer = null` (**keine STUN-Discovery**)
-  - *Hinweis:* Die historischen Klassen `IStunService`/`IUPnPService` bleiben aus DI-/API-Kompatibilität in `CoreContextFactory` registriert, werden durch `configure(...)` aber nicht aktiviert.
-- **Aktive Transportwege (`DataTransferManager` / `IConnectionManager`):**
-  1. **Mediated SOCKS5 Proxy (`Socks5StreamService`):** Nutzt den vom XMPP-Server bereitgestellten SOCKS5-Relay-Proxy (z. B. Openfire *File Transfer Proxy*, TCP `7777`), inkl. Wrapper für unidirektionale Server-Bytestreams.
-  2. **In-Band Bytestreams (`IBBStreamService`):** Automatischer Fallback, falls kein vermittelter SOCKS5-Proxy erreichbar ist.
-  3. **Erzwungenes IBB (`PreferenceConstants.FORCE_IBB_CONNECTIONS`):** Setzt in `ConnectionHandler.connectXMPPInternal(...)` sowohl `FileTransferNegotiator.IBB_ONLY = true` als auch `connectionManager.setServices(IConnectionManager.IBB_SERVICE)`.
-
-### 2.3 Metadaten-Austausch (`InfoManager`)
-`InfoManager` tauscht beliebige Key-Value-Metadaten (z. B. `PreferenceConstants.USER_COLOR_HEX_KEY = "color_hex"`) auch **außerhalb aktiver Sessions** per `InfoExchangeExtension`-IQ (`IQ.Type.SET`) aus:
-- **Eager-Initialisierung vor Connect:** Der 4-Arg-Konstruktor (`IReceiver`, `ITransmitter`, `XMPPContactsService`, `Preferences` — automatisch von PicoContainer gewählt; 3-Arg-Konstruktor bleibt erhalten) lädt `preferences.getFavoriteColorHex()` bereits vor dem ersten XMPP-Connect in `localInfo`.
-- **Sofort-Broadcast & `UpdateType.ADDED`:** `setLocalInfo(key, value)` sendet an die Vereinigung aus `remoteInfo.keySet()` und allen online befindlichen Kontakten aus `contactsService.getAllContacts()`. `contactsUpdateListener` sendet zudem sowohl bei `UpdateType.STATUS` (online) als auch bei `UpdateType.ADDED` (online) und räumt bei Offline/`REMOVED`/`NOT_CONNECTED` sauber auf.
-- **Non-Roster-Unterstützung:** `remoteInfoByBareJid` speichert empfangene Infos zusätzlich nach kleingeschriebener Bare-JID, sodass **`getRemoteInfo(JID, String)`** auch für Session-Teilnehmer funktioniert, die nicht im eigenen Roster stehen (`getRemoteInfo(XMPPContact, String)` nutzt diesen Lookup als Fallback).
-- **Change-Listener:** `addInfoListener(InfoListener)` / `removeInfoListener(InfoListener)` feuern nur bei tatsächlichen Wertänderungen (inkl. Entfernen alter Keys mit `null`), fehlerisoliert je Listener.
+### 1.3 Threading & UI Abstraction (`UISynchronizer`)
+`saros.core` has zero dependency on SWT, Swing, or VS Code APIs. All UI-thread hops go through the **`UISynchronizer`** interface:
+- `asyncExec(Runnable)` — schedules execution asynchronously on the platform UI thread (SWT Display, Swing EDT, or `saros-lsp-ui`).
+- `syncExec(Runnable)` — blocks until execution completes on the platform UI thread.
+- `isUIThread()` — checks whether the caller is currently running on the UI thread.
 
 ---
 
-## 3. Accounts, Kontakte & Subscriptions
+## 2. XMPP Networking & Relay-Only Transport
 
-### 3.1 Gemeinsamer Account-Store & Per-IDE-Default (`XMPPAccountStore`)
-- **Speicherort:** Verschlüsselte Datei `~/.saros/config.dat` (Windows: `%USERPROFILE%\.saros\config.dat`), gemeinsam genutzt von Eclipse, IntelliJ und `saros.lsp`.
-- **Per-IDE-Default-Account (`PreferenceConstants.DEFAULT_ACCOUNT_JID`):**
-  - Über `setPreferenceStore(IPreferenceStore)` in `ContainerContext.initAccountStore(...)` erhält jede IDE ihren **eigenen** aktiven Default-Account, ohne `activeAccountIndex` in der geteilten `config.dat` für andere IDEs zu überschreiben.
-  - **Einmalige Migration:** Ist `DEFAULT_ACCOUNT_JID` leer, aber `config.dat` enthält einen gültigen `activeAccountIndex`, übernimmt der Store diesen einmalig und persistiert ihn lokal im `IPreferenceStore`.
-  - Änderungen über `setDefaultAccount(...)` schreiben bei gesetztem `preferenceStore` ausschließlich in den lokalen Store; `createAccount(...)` (bei leerem Store), `deleteAccount(...)` und `changeAccountData(...)` halten `DEFAULT_ACCOUNT_JID` konsistent.
+### 2.1 XMPP Stack & Connection Facade
+- **Smack foundation:** `XMPPConnectionService` manages connection lifecycle, login, manual roster subscription mode (`manual`), `EntityCapsManager` (`XMPP_CLIENT_IDENTIFIER = "https://saros-project.org"`), packet reply timeout (`30000 ms` default via `saros.net.smack.PACKET_REPLAY_TIMEOUT`), and listener notifications (`ConnectionState`: `NOT_CONNECTED`, `CONNECTING`, `CONNECTED`, `DISCONNECTING`, `ERROR`).
+- **`ConnectionHandler`:** The recommended facade for UI and client layers. Encapsulates `connect(account, failSilently)` / `disconnect()`, mutual connect/disconnect guards, `IConnectingFailureCallback` error formatting, `IConnectionStateListener` dispatch, and active transport selection (`IBB_SERVICE` vs. all enabled relay services).
 
-### 3.2 Kontakte & Subscription-Zustände (`XMPPContactsService`, `SubscriptionHandler`, `XMPPContact`)
-- **Thread-Sicherheit:** `XMPPContactsService` verarbeitet alle Zustandsmutationen über einen Single-Thread-Executor (`XMPPContactService-ContactsThread`), alle öffentlichen Methoden sind non-blocking und thread-safe.
-- **Subscription-Status-Übergänge:**
-  - `XMPPContact.from(RosterEntry)` und `XMPPContactsService.handleSubscriptionUpdate(XMPPContact, RosterEntry)` bilden `ItemStatus.SUBSCRIPTION_PENDING` auf `SUBSCRIPTION_PENDING`, `ItemType.none` / `ItemType.from` auf `removeResources()` + `SUBSCRIPTION_CANCELED` und sonstige Fälle über `setSubscribed()` auf `OFFLINE` ab.
-  - `XMPPContact.removeResources()` gibt `boolean` zurück, damit Ressourcen-Bereinigungen zuverlässig `UpdateType.STATUS` auslösen.
-  - `contactCanceledSubscription(JID)` schlägt konsequent über `jid.getBase()` nach (funktioniert auch bei eingehenden Full-JID-Stanzas).
-- **Re-Request-API & Auto-Accept:**
-  - `XMPPContactsService.requestSubscription(XMPPContact)` sendet über `public synchronized boolean SubscriptionHandler.requestSubscription(JID)` eine frische `subscribe`-Anfrage (bei fehlender `connection` oder fehlendem `Roster` gibt `SubscriptionHandler` sicher `false` zurück) und setzt den Kontaktstatus nur bei Erfolg auf `SUBSCRIPTION_PENDING`.
-  - `SubscriptionHandler` merkt sich ausgehende Anfragen in `pendingOutgoingSubscriptions` (kleingeschriebene Bare-JID) und akzeptiert reziproke `subscribe`-Pakete über `isReciprocalSubscription(...)` / `shouldAutoAcceptSubscription(...)` automatisch (`SUBSCRIPTION_PENDING`, `ItemType.to`, `ItemType.both`).
-- **Robustheit & Null-Sicherheit:**
-  - `SubscriptionHandler.disposeConnection()` setzt `connection = null`, sodass nach einem Disconnect keine Aufrufe mehr an einer veralteten Smack-`Connection` landen.
-  - `XMPPContactsService.getContact(String)` gibt bei `null` oder leerem String sicher `Optional.empty()` zurück.
+### 2.2 Strict Relay-Only Architecture
+This fork routes all data transfers **exclusively through the XMPP server (relay-only)** — without direct peer-to-peer connections:
+- **Hard-disabled in `XMPPConnectionService.configure(...)`:**
+  - `isProxyEnabled = false` (**no local SOCKS5 proxy**)
+  - `gatewayDeviceID = null`, `useExternalGatewayDeviceAddress = false` (**no UPnP port mapping / no external gateway IP**)
+  - `stunServer = null` (**no STUN discovery**)
+  - *Note:* The legacy `IStunService`/`IUPnPService` bindings remain registered in `CoreContextFactory` for DI/API compatibility, but `configure(...)` never activates them.
+- **Active transports (`DataTransferManager` / `IConnectionManager`):**
+  1. **Mediated SOCKS5 Proxy (`Socks5StreamService`):** Uses the SOCKS5 relay proxy provided by the XMPP server (e.g., Openfire *File Transfer Proxy*, TCP `7777`), including wrapping for unidirectional server bytestreams.
+  2. **In-Band Bytestreams (`IBBStreamService`):** Automatic fallback when no mediated SOCKS5 proxy is reachable.
+  3. **Forced IBB (`PreferenceConstants.FORCE_IBB_CONNECTIONS`):** In `ConnectionHandler.connectXMPPInternal(...)`, sets both `FileTransferNegotiator.IBB_ONLY = true` and `connectionManager.setServices(IConnectionManager.IBB_SERVICE)`.
+
+### 2.3 Metadata Exchange (`InfoManager` & `SessionInfoExchange`)
+`InfoManager` exchanges key-value metadata (such as `PreferenceConstants.USER_COLOR_HEX_KEY = "color_hex"`) both inside and **outside active sessions** using `InfoExchangeExtension` IQs (`IQ.Type.SET`):
+- **Eager initialization before connect:** The 4-arg constructor (`IReceiver`, `ITransmitter`, `XMPPContactsService`, `Preferences` — automatically selected by PicoContainer; the 3-arg constructor remains for backward compatibility) loads `preferences.getFavoriteColorHex()` into `localInfo` before the first XMPP connect.
+- **Immediate broadcast & `UpdateType.ADDED`:** `setLocalInfo(key, value)` deduplicates target full JIDs (lowercased) across `remoteInfo.keySet()`, all online contacts from `contactsService.getAllContacts()`, and all registered session peers (`sessionPeerJids`). `contactsUpdateListener` sends on both `UpdateType.STATUS` (online) and `UpdateType.ADDED` (online), and clears `remoteInfo`, `remoteInfoByBareJid`, and `sessionPeerJids` on `UpdateType.NOT_CONNECTED` (and per-contact entries on offline / `UpdateType.REMOVED`).
+- **Non-roster session peer support (`SessionInfoExchange`):**
+  - `InfoManager` maintains `sessionPeerJids` (`ConcurrentHashMap.newKeySet()`) with `registerSessionPeer(JID)` (adds non-null resource-qualified JID and immediately calls `sendInfo(fullJid)`), `unregisterSessionPeer(JID)`, and `clearSessionPeers()`, plus `public void sendInfo(JID fullJid)` (`sendInfo(XMPPContact)` delegates to `contact.getSarosJid().ifPresent(this::sendInfo)`).
+  - **`SessionInfoExchange`** (`core/src/saros/session/internal/SessionInfoExchange.java`, `@Component(module = "core")`, `Startable`, registered in `SarosCoreSessionContextFactory`) listens to `ISessionListener.userJoined` / `userLeft` for remote users, registers all existing `session.getRemoteUsers()` on `start()`, and removes the listener plus calls `infoManager.clearSessionPeers()` on `stop()`.
+  - `remoteInfoByBareJid` indexes received metadata by lowercased bare JID, so **`getRemoteInfo(JID, String)`** works for both roster contacts and non-roster session participants (`getRemoteInfo(XMPPContact, String)` falls back to it).
+  - When `handleInfo(Packet)` receives a peer's first packet (`previousByJid == null && !localInfo.isEmpty()`), it echoes `localInfo` back via `sendInfo(sender)` if on the roster or `sendInfo(fromJid)` for non-roster full JIDs.
+- **Change listeners:**
+  - `InfoListener` (`addInfoListener` / `removeInfoListener`) remains intact for roster-contact listeners.
+  - **`JidInfoListener`** (`infoChanged(JID, String, String)`, `addJidInfoListener` / `removeJidInfoListener`) notifies listeners with `fromJid.getBareJID()` via shared `notifyInfoDiff(...)` even when `contactsService.getContact(from)` is empty, ensuring live custom-color updates for non-roster session participants. Both listener types fire only on actual value changes (including removed keys with `null`), fault-isolated per listener.
 
 ---
 
-## 4. Session-, Jupiter/OT-, Verhandlungs- & Konsistenz-Engine
+## 3. Accounts, Contacts & Subscriptions
 
-### 4.1 Session-Lebenszyklus (`ISarosSessionManager`, `SarosSession`, `UserInformationHandler`)
-- **`ISarosSessionManager` / `SarosSessionManager`:** Startet (`startSession`), tritt bei (`joinSession`), beendet (`stopSession`), lädt ein (`invite`), teilt Projekte (`startSharingReferencePoints`, `addReferencePointsToSession`) und informiert `ISessionLifecycleListener`.
-- **`SarosSession`:** Hält Teilnehmer (`ConcurrentHashMap<JID, User>`), `SharedReferencePointMapper`, `ActivityQueuer`, `ActivityHandler`, `ActivitySequencer`, `SessionListenerDispatch` und `StopManager`. Schlägt beim Host die User-List-Synchronisation in `addUser(User)` fehl, werden `activitySequencer.unregisterUser(user)`, `participants.remove(jid)` **und `user.setInSession(false)`** sauber zurückgerollt.
+### 3.1 Shared Account Store & Per-IDE Default (`XMPPAccountStore`)
+- **Storage path:** Encrypted file `~/.saros/config.dat` (Windows: `%USERPROFILE%\.saros\config.dat`), shared across Eclipse, IntelliJ, and `saros.lsp`.
+- **Per-IDE default account (`PreferenceConstants.DEFAULT_ACCOUNT_JID`):**
+  - Via `setPreferenceStore(IPreferenceStore)` in `ContainerContext.initAccountStore(...)`, each IDE keeps its **own** active default account without overwriting `activeAccountIndex` in the shared `config.dat` for other IDEs.
+  - **One-time migration:** When `DEFAULT_ACCOUNT_JID` is empty but `config.dat` has a valid `activeAccountIndex`, the store migrates it once and persists it to the local `IPreferenceStore`.
+  - Calling `setDefaultAccount(...)` writes only to the local preference store when configured; `createAccount(...)` (when empty), `deleteAccount(...)`, and `changeAccountData(...)` keep `DEFAULT_ACCOUNT_JID` consistent.
+
+### 3.2 Contacts & Subscription State Machine (`XMPPContactsService`, `SubscriptionHandler`, `XMPPContact`)
+- **Thread safety:** `XMPPContactsService` executes all state mutations on a single-threaded executor (`XMPPContactService-ContactsThread`); all public methods are non-blocking and thread-safe.
+- **Subscription state transitions:**
+  - `XMPPContact.from(RosterEntry)` and `XMPPContactsService.handleSubscriptionUpdate(XMPPContact, RosterEntry)` map `ItemStatus.SUBSCRIPTION_PENDING` to `SUBSCRIPTION_PENDING`, `ItemType.none` / `ItemType.from` to `removeResources()` + `SUBSCRIPTION_CANCELED`, and all other states via `setSubscribed()` to `OFFLINE`.
+  - `XMPPContact.removeResources()` returns `boolean` so resource cleanup reliably emits `UpdateType.STATUS`.
+  - `contactCanceledSubscription(JID)` looks up contacts by `jid.getBase()`, working even when incoming stanzas carry a full JID.
+- **Re-request API & auto-accept:**
+  - `XMPPContactsService.requestSubscription(XMPPContact)` delegates to `public synchronized boolean SubscriptionHandler.requestSubscription(JID)` (safely returning `false` when `connection` or `Roster` is `null`) and transitions status to `SUBSCRIPTION_PENDING` only on success.
+  - `SubscriptionHandler` tracks outgoing requests in `pendingOutgoingSubscriptions` (lowercased bare JID) and auto-accepts reciprocal `subscribe` packets via `isReciprocalSubscription(...)` / `shouldAutoAcceptSubscription(...)` (`SUBSCRIPTION_PENDING`, `ItemType.to`, `ItemType.both`).
+- **Robustness & null safety:**
+  - `SubscriptionHandler.disposeConnection()` nulls `connection` after removing the packet listener so post-disconnect calls never hit a stale Smack `Connection`.
+  - `XMPPContactsService.getContact(String)` returns `Optional.empty()` for `null` or empty strings.
+
+---
+
+## 4. Session, Jupiter/OT, Negotiation & Consistency Engine
+
+### 4.1 Session Lifecycle (`ISarosSessionManager`, `SarosSession`, `UserInformationHandler`)
+- **`ISarosSessionManager` / `SarosSessionManager`:** Starts (`startSession`), joins (`joinSession`), stops (`stopSession`), invites (`invite`), shares reference points (`startSharingReferencePoints`, `addReferencePointsToSession`), and notifies `ISessionLifecycleListener`.
+- **`SarosSession`:** Holds participants (`ConcurrentHashMap<JID, User>`), `SharedReferencePointMapper`, `ActivityQueuer`, `ActivityHandler`, `ActivitySequencer`, `SessionListenerDispatch`, and `StopManager`. When host user-list synchronization fails inside `addUser(User)`, rollback runs `activitySequencer.unregisterUser(user)`, `participants.remove(jid)`, **and `user.setInSession(false)`**.
 - **`UserInformationHandler`:**
-  - **`USER_LIST_SYNCHRONIZE_TIMEOUT = 30000L`** (30 s, abgestimmt auf Relay-/IBB-Latenzen und 3+-Nutzer-Joins).
-  - **Fehlerisolierte Update-Schleife:** In `handleUserListUpdate(Packet)` sind sowohl `session.addUser(user)` als auch `session.removeUser(user)` in `try { ... } catch (RuntimeException e)` gekapselt und protokolliert, sodass ein einzelner Listener-Fehler niemals die Schleife abbricht, bevor `sendUserListConfirmation(fromJID)` gesendet wird.
-  - **Null-Schutz:** Bestätigungspakete ohne Absender-JID (`result.getFrom() == null || empty`) werden in `synchronizeUserList(...)` verworfen statt eine `NullPointerException` auszulösen.
+  - **`USER_LIST_SYNCHRONIZE_TIMEOUT = 30000L`** (30 s, sized for relay/IBB latency and 3+ participant joins).
+  - **Fault-isolated update loop:** In `handleUserListUpdate(Packet)`, both `session.addUser(user)` and `session.removeUser(user)` are wrapped in `try { ... } catch (RuntimeException e)` with error logging so one listener error never aborts the loop before `sendUserListConfirmation(fromJID)`.
+  - **Null guard:** Confirmation packets missing a sender JID (`result.getFrom() == null || empty`) are skipped in `synchronizeUserList(...)` instead of throwing `NullPointerException`.
 
-### 4.2 Verhandlungen & sofortige, deduplizierte Abbrüche (`Negotiation`)
-- Session- und Ressourcen-Verhandlungen (`SessionNegotiation`, `IncomingSessionNegotiation`, `OutgoingSessionNegotiation`, `ResourceNegotiation` usw.) basieren auf der abstrakten Klasse **`Negotiation`**.
-- **Sofortige Deduplizierung:** `AtomicBoolean peerNotifiedOfCancellation` schützt `notifyCancellationOnce(SarosCancellationException)` — das Paket wird genau dann einmalig versendet, wenn die Ursache `LocalCancellationException` mit `CancelOption.NOTIFY_PEER` ist. Aufrufe aus `localCancel(...)` (auch vor `accept()`) und `terminate(...)` senden niemals doppelt; `CancelOption.DO_NOT_NOTIFY_PEER` unterdrückt den Versand zuverlässig.
-- **Monitor-freie Callbacks & Netzwerk-I/O:** Sowohl `terminate(Exception)` als auch `checkCancellation(CancelOption)` verändern nur den internen Zustand unter `synchronized (this)` und führen `notifyCancellationListeners(...)`, `notifyTerminated(currentListener)` sowie `notifyCancellationOnce(...)` (Netzwerk-Send!) **außerhalb** des Monitors aus. `removeCancelListener(...)` entfernt Listener korrekt aus der `CopyOnWriteArrayList`.
+### 4.2 Negotiations & Immediate Deduplicated Cancellation (`Negotiation`)
+- Session and resource negotiations (`SessionNegotiation`, `IncomingSessionNegotiation`, `OutgoingSessionNegotiation`, `ResourceNegotiation`, etc.) extend the abstract base class **`Negotiation`**.
+- **Immediate deduplication:** `AtomicBoolean peerNotifiedOfCancellation` guards `notifyCancellationOnce(SarosCancellationException)` — the peer is notified exactly once when the cause is a `LocalCancellationException` with `CancelOption.NOTIFY_PEER`. Calls from `localCancel(...)` (even before `accept()`) and `terminate(...)` never send duplicate cancel packets; `CancelOption.DO_NOT_NOTIFY_PEER` suppresses notification.
+- **Lock-free callbacks & network I/O:** Both `terminate(Exception)` and `checkCancellation(CancelOption)` mutate internal state under `synchronized (this)` only, and invoke `notifyCancellationListeners(...)`, `notifyTerminated(currentListener)`, and `notifyCancellationOnce(...)` (network send) **outside** the monitor. `removeCancelListener(...)` removes listeners from the `CopyOnWriteArrayList`.
 
-### 4.3 Echtzeit-Textsynchronisation (Jupiter / OT) & Remote-Editor-State
-- **Jupiter / Operational Transformation (`saros.concurrent.jupiter`):** `Algorithm`, `Jupiter`, `JupiterDocumentServer`, `JupiterVectorTime`, `GOTOInclusionTransformation` sowie Text-Operationen (`InsertOperation`, `DeleteOperation`, `SplitOperation`, `TimestampOperation`, `NoOperation`) sorgen für konfliktfreies gleichzeitiges Editieren.
-- **`UserEditorStateManager`:** Passiver `IActivityConsumer`, der pro Remote-Teilnehmer (`User`) die bekannten offenen Dateien, Textselektionen und Viewports (`UserEditorState` / `EditorState`) nachverfolgt — Grundlage für *Follow Mode*, *Jump to Editing Position* und die offenen Datei-Einträge im Session-Baum.
+### 4.3 Real-Time Text Synchronization (Jupiter / OT) & Remote Editor State
+- **Jupiter / Operational Transformation (`saros.concurrent.jupiter`):** `Algorithm`, `Jupiter`, `JupiterDocumentServer`, `JupiterVectorTime`, `GOTOInclusionTransformation`, and text operations (`InsertOperation`, `DeleteOperation`, `SplitOperation`, `TimestampOperation`, `NoOperation`) enable conflict-free concurrent editing.
+- **`UserEditorStateManager`:** Passive `IActivityConsumer` tracking each remote participant's (`User`) open files, text selections, and viewports (`UserEditorState` / `EditorState`) — backing *Follow Mode*, *Jump to Editing Position*, and active-file entries in the session tree.
 
-### 4.4 Konsistenz-Wächter & Zeilenenden-Normalisierung
-- **`ConsistencyWatchdogServer`:** Prüft auf dem Host periodisch (10 s) die Prüfsummen (`DocumentChecksum`) aller lokal und remote geöffneten Dateien (`calculateChecksums()` ist package-private testbar). Neben `exists -> !exists` erkennt `updateChecksum(...)` auch den umgekehrten Fall (`length == NOT_AVAILABLE && hash == NOT_AVAILABLE && file.exists()`), markiert die Prüfsumme als `dirty` und berechnet sie neu.
-- **`LineSeparatorNormalizationUtil`:** `normalize(text, usedLineSeparator)` normalisiert neben benutzerdefinierten Separatoren **immer** sämtliche verbleibenden `\r\n` und `\r` auf `\n` (Zero-Alloc-Fast-Path für reinen LF-Text ohne `\r`, kein doppelter Zeilenumbruch bei `usedLineSeparator = "\r"`).
+### 4.4 Consistency Watchdog & Line-Ending Normalization
+- **`ConsistencyWatchdogServer`:** Periodically (10 s) checksums (`DocumentChecksum`) all locally and remotely open files on the host (`calculateChecksums()` is package-private for tests). Beyond `exists -> !exists`, `updateChecksum(...)` also detects the inverse case (`length == NOT_AVAILABLE && hash == NOT_AVAILABLE && file.exists()`), marking the entry dirty and recomputing it.
+- **`LineSeparatorNormalizationUtil`:** `normalize(text, usedLineSeparator)` replaces custom separators and **always** normalizes remaining `\r\n` and `\r` to `\n` (zero-allocation fast path for LF-only text without `\r`, avoiding double newlines when `usedLineSeparator` is `"\r"`).
 
 ---
 
-## 5. Dateisystem-Abstraktion & Selektive Synchronisation
+## 5. Filesystem Abstraction & Selective Synchronization
 
-### 5.1 Plattformneutrale Ressourcen-Interfaces
-Alle IDE-Adapter und `saros.lsp` implementieren die Interfaces unter `saros.filesystem`:
+### 5.1 Platform-Neutral Resource Interfaces
+All IDE adapters and `saros.lsp` implement the interfaces under `saros.filesystem`:
 - `IWorkspace`, `IWorkspaceRunnable`
-- `IReferencePoint` (entspricht einem geteilten Projekt / Root-Verzeichnis)
+- `IReferencePoint` (represents a shared project / root directory)
 - `IResource`, `IContainer`, `IFolder`, `IFile`
 - `checksum/`: `IChecksumCache`, `FileSystemChecksumCache`, `NullChecksumCache`, `IAbsolutePathResolver`
 
 ### 5.2 `GitIgnoreMatcher`
-Leichtgewichtiger `.gitignore`-Matcher mit Modifikationszeit-Cache (`FileTime`): unterstützt Kommentare (`#`), Negierung (`!`), Verzeichnisregeln (`/`), verankerte vs. unverankerte Pfade, `*`/`?`/`**`-Globs und übergeordnete Verzeichnisprüfungen für Root- und verschachtelte `.gitignore`-Dateien.
+Lightweight `.gitignore` matcher with modification-time caching (`FileTime`): supports comments (`#`), negation (`!`), directory-only rules (`/`), anchored vs. unanchored paths, `*`/`?`/`**` globs, and parent-directory traversal for root and nested `.gitignore` files.
 
 ### 5.3 `ShareSelectionFilter` & `ShareSelectionRegistry`
-- **Unveränderlicher, thread-sicherer Override-Filter (`ShareSelectionFilter`):**
-  - `.sarosignore` (`CONFIG_FILE_NAME`) auf jeder Ebene wird **immer** ignoriert (`isConfigFile(...) == true`) und niemals übertragen oder gelöscht.
-  - Unterstützt explizite `include:`- und `exclude:`-Pfade, `excludeUnlistedRootFiles` (Root-Allowlist) sowie `excludeUnlistedDirs` (Allowlists aus verschachtelten `<subDir>/.sarosignore`-Dateien).
-  - **Verschachtelte `.sarosignore`-Dateien:** `load(Path)` durchläuft per `Files.walkFileTree` alle Verzeichnisse (überspringt Kind-Symlinks sowie `.git`, `target`, `build`, `node_modules`, `.gradle`, `.idea`, `.settings`), sortiert **depth-ascending** (Root zuerst, tiefere Regeln überschreiben flachere) und rebast relative Einträge sauber auf `subDir`.
-  - **Fehlertoleranz & Symlinked Root:** Ein symlinktes `referencePointDir` wird über `toRealPath()` aufgelöst (Kind-Symlinks bleiben ignoriert). `IllegalArgumentException` bei fehlerhaften Einzelzeilen (z. B. `../escape.txt`) wird **pro Zeile** abgefangen und geloggt, ohne die restlichen Regeln der Datei zu verwerfen.
-  - **`.gitignore`-Absicherung:** `save(Path, ShareSelectionFilter)` schreibt atomar UTF-8 mit portablen `/`-Trennern und stellt über `ensureListedInGitIgnore(...)` einen **unverankerten** Eintrag `.sarosignore` sicher (selbst wenn bereits `/.sarosignore` vorhanden ist), damit Git auch verschachtelte `.sarosignore`-Dateien ignoriert.
-  - **Dynamische Updates:** `withIncluded(Path)` und `withExcluded(Path)` erzeugen aktualisierte Filter und bereinigen jeweils gegensätzliche Einträge inklusive ihrer Unterpfade.
+- **Immutable, thread-safe override filter (`ShareSelectionFilter`):**
+  - `.sarosignore` (`CONFIG_FILE_NAME`) at any directory level is **always** ignored (`isConfigFile(...) == true`) and never transferred or deleted.
+  - Supports explicit `include:` and `exclude:` paths, `excludeUnlistedRootFiles` (root allowlist), and `excludeUnlistedDirs` (allowlists from nested `<subDir>/.sarosignore` files).
+  - **Nested `.sarosignore` files:** `load(Path)` scans via `Files.walkFileTree` (skipping child symlinks as well as `.git`, `target`, `build`, `node_modules`, `.gradle`, `.idea`, `.settings`), sorts **depth-ascending** (root first, deeper rules override shallower ones), and rebases relative entries onto `subDir`.
+  - **Error resilience & symlinked roots:** A symlinked `referencePointDir` is resolved via `toRealPath()` before walking (child symlinks remain skipped). `IllegalArgumentException` from malformed lines (e.g., `../escape.txt`) is caught and logged **per line** so remaining rules continue to load.
+  - **`.gitignore` enforcement:** `save(Path, ShareSelectionFilter)` writes UTF-8 atomically with portable `/` separators and calls `ensureListedInGitIgnore(...)` to guarantee an **unanchored** `.sarosignore` entry (even if `/.sarosignore` already exists), ensuring Git ignores nested `.sarosignore` files too.
+  - **Dynamic updates:** `withIncluded(Path)` and `withExcluded(Path)` produce updated filters and prune conflicting entries together with their descendants.
 - **Registry (`ShareSelectionRegistry`):**
-  - Ordnet jedem `IReferencePoint` seinen aktiven `ShareSelectionFilter` zu (`setFilter`, `getFilter`, `clearFilter`, `applyFilter`).
-  - `includeResource(IReferencePoint, Path, Path)` und `excludeResource(IReferencePoint, Path, Path)` serialisieren Read-Modify-Write-Save über ein privates `UPDATE_LOCK`, laden bei Bedarf den bestehenden Filter von Disk, aktualisieren die Registry und persistieren `.sarosignore`.
+  - Maps each `IReferencePoint` to its active `ShareSelectionFilter` (`setFilter`, `getFilter`, `clearFilter`, `applyFilter`).
+  - `includeResource(IReferencePoint, Path, Path)` and `excludeResource(IReferencePoint, Path, Path)` serialize read-modify-write-save under a private `UPDATE_LOCK`, lazily load any existing filter from disk, update the registry, and persist `.sarosignore`.
 
-> **Geplante Erweiterung (Pre-Sync):** Der einheitliche 3-Wege-Pre-Sync-Workflow (`localCurrent` / `localBase` / `remoteCurrent`, `SyncBaseline`, `PreSyncPlan`) ist in [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md) spezifiziert.
+> **Planned extension (Pre-Sync):** The unified 3-way Pre-Sync workflow (`localCurrent` / `localBase` / `remoteCurrent`, `SyncBaseline`, `PreSyncPlan`) is specified in [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md).
 
 ---
 
-## 6. Präferenzen, Identität, Farben, Disambiguierung & Sounds
+## 6. Preferences, Identity, Colors, Disambiguation & Sounds
 
 ### 6.1 `PreferenceConstants` & `Preferences`
-Alle gemeinsamen Schlüssel und Validierungs-/Formatierungshelfer liegen zentral in `saros.preferences`:
+All shared keys and validation/formatting helpers live in `saros.preferences`:
 
-| Konstante (`PreferenceConstants`) | Zugriff (`Preferences`) | Funktion |
+| Constant (`PreferenceConstants`) | Accessor (`Preferences`) | Purpose |
 |---|---|---|
-| `AUTO_CONNECT` | `isAutoConnecting()` | Automatisches Verbinden beim IDE-Start (Default: `true`). |
-| `FORCE_IBB_CONNECTIONS` | `forceIBBTransport()` | Erzwingt XMPP In-Band Bytestreams (relay-only, Default: `false`). |
-| `INSTANT_SESSION_START_PREFERRED` | `isInstantSessionStartPreferred()` | Sofortstart-Präferenz für Sessions (Default: `false`). |
-| `DEFAULT_ACCOUNT_JID` | direkt über `IPreferenceStore` in `XMPPAccountStore` | Per-IDE aktiver Default-Account (`username@domain`), getrennt von der geteilten `config.dat`. |
-| `LOCAL_NICKNAME` | `getLocalNickname()`, `setLocalNickname(String)`, `getLocalDisplayName()` | Lokaler Anzeigename (Fallback: `"Me"`). |
-| `REMOTE_NICKNAMES` | `getRemoteNickname(JID)`, `setRemoteNickname(JID, String)`, `getDisplayName(JID, XMPPContactsService)` | Lokale pro-JID-Nickname-Overrides (escaped `key=value`-Zeilen in einer `TreeMap`, **ohne** XMPP-Freundschaftsanfrage). Präzedenz in `getDisplayName`: *lokaler Override → XMPP-Roster-Nickname → Bare-JID*. |
-| `FAVORITE_SESSION_COLOR_HEX` / `USER_COLOR_HEX_KEY` | `getFavoriteColorHex()`, `setFavoriteColorHex(String)`, `normalizeHexColor(String)` | Custom-Hex-Farbe (akzeptiert `#RGB`/`RGB`/`#RRGGBB`/`RRGGBB`, normalisiert auf `#RRGGBB`), über `InfoManager` unter Key `"color_hex"` synchronisiert. |
-| `FAVORITE_SESSION_COLOR_ID` | `getFavoriteColorID()` | Klassische 5-Farben-Paletten-ID als Fallback. |
-| `HIGHLIGHT_TINT_PERCENT` | `getHighlightTintPercent()`, `setHighlightTintPercent(int)`, `getSelectionBlendRatio()`, `getContributionBlendRatio()` | Tint-Stärke (`10..100 %`, Default: `60 %`; Contribution proportional skaliert). |
-| `SOUND_FILE_MESSAGE_SENT` | `getSoundFileMessageSent()`, `setSoundFileMessageSent(String)` | Optionaler benutzerdefinierter Sound-Pfad (getrimmt, leer = Default). |
-| `SOUND_FILE_MESSAGE_RECEIVED` | `getSoundFileMessageReceived()`, `setSoundFileMessageReceived(String)` | Optionaler Sound-Pfad für eingehende Chat-Nachrichten. |
-| `SOUND_FILE_CONTACT_ONLINE` | `getSoundFileContactOnline()`, `setSoundFileContactOnline(String)` | Optionaler Sound-Pfad für Online-Benachrichtigungen. |
-| `SOUND_FILE_CONTACT_OFFLINE` | `getSoundFileContactOffline()`, `setSoundFileContactOffline(String)` | Optionaler Sound-Pfad für Offline-Benachrichtigungen. |
+| `AUTO_CONNECT` | `isAutoConnecting()` | Auto-connect on IDE startup (default: `true`). |
+| `FORCE_IBB_CONNECTIONS` | `forceIBBTransport()` | Force XMPP In-Band Bytestreams (relay-only, default: `false`). |
+| `INSTANT_SESSION_START_PREFERRED` | `isInstantSessionStartPreferred()` | Instant session start preference (default: `false`). |
+| `DEFAULT_ACCOUNT_JID` | accessed directly via `IPreferenceStore` in `XMPPAccountStore` | Per-IDE active default account (`username@domain`), separate from shared `config.dat`. |
+| `LOCAL_NICKNAME` | `getLocalNickname()`, `setLocalNickname(String)`, `getLocalDisplayName()` | Local display nickname (fallback: `"Me"`). |
+| `REMOTE_NICKNAMES` | `getRemoteNickname(JID)`, `setRemoteNickname(JID, String)`, `getDisplayName(JID, XMPPContactsService)` | Local per-JID nickname overrides (escaped `key=value` lines in a `TreeMap`, **without** sending XMPP friend requests). Precedence in `getDisplayName`: *local override -> XMPP roster nickname -> bare JID*. |
+| `FAVORITE_SESSION_COLOR_HEX` / `USER_COLOR_HEX_KEY` | `getFavoriteColorHex()`, `setFavoriteColorHex(String)`, `normalizeHexColor(String)` | Custom hex color (accepts `#RGB`/`RGB`/`#RRGGBB`/`RRGGBB`, normalized to `#RRGGBB`), broadcast via `InfoManager` under key `"color_hex"`. |
+| `FAVORITE_SESSION_COLOR_ID` | `getFavoriteColorID()` | Legacy 5-color palette ID fallback. |
+| `HIGHLIGHT_TINT_PERCENT` | `getHighlightTintPercent()`, `setHighlightTintPercent(int)`, `getSelectionBlendRatio()`, `getContributionBlendRatio()` | Tint strength (`10..100 %`, default: `60 %`; contribution scaled proportionally). |
+| `SOUND_FILE_MESSAGE_SENT` | `getSoundFileMessageSent()`, `setSoundFileMessageSent(String)` | Optional custom sound file path for outgoing chat messages (trimmed, empty = default). |
+| `SOUND_FILE_MESSAGE_RECEIVED` | `getSoundFileMessageReceived()`, `setSoundFileMessageReceived(String)` | Optional custom sound file path for incoming chat messages. |
+| `SOUND_FILE_CONTACT_ONLINE` | `getSoundFileContactOnline()`, `setSoundFileContactOnline(String)` | Optional custom sound file path for contact-online notifications. |
+| `SOUND_FILE_CONTACT_OFFLINE` | `getSoundFileContactOffline()`, `setSoundFileContactOffline(String)` | Optional custom sound file path for contact-offline notifications. |
 
-*Default-Initialisierung:* `PreferenceInitializer.initialize(IPreferenceStore)` setzt alle Standardwerte inkl. `REMOTE_NICKNAMES = ""` und aller 4 `SOUND_FILE_* = ""`.
+*Default initialization:* `PreferenceInitializer.initialize(IPreferenceStore)` sets all defaults, including `REMOTE_NICKNAMES = ""` and all four `SOUND_FILE_* = ""`.
 
-### 6.2 Deterministische Nickname-Disambiguierung (`NicknameDisambiguator`)
-Verhindert Verwechslungen, wenn mehrere Kontakte oder Session-Teilnehmer denselben Anzeigenamen tragen (case-insensitive):
-- `computeSuffixes(Map<String, String>)` — dedupliziert per kleingeschriebener Bare-JID in sortierter `TreeMap`-Reihenfolge und vergibt `#1`, `#2`, … ausschließlich bei Kollisionen (`size >= 2`). Eindeutige und leere Namen erhalten keinen Eintrag.
-- `getSuffix(JID, Collection<JID>, Function<JID, String>)` — bezieht `targetJid` stets in die Kandidatenmenge ein und gibt `#N` oder `""` zurück.
-- `formatFull(String, String)` — formatiert `displayName` mit optionalem ` #N`-Suffix.
+### 6.2 Deterministic Nickname Disambiguation (`NicknameDisambiguator`)
+Prevents ambiguity when multiple contacts or session participants share the same display name (case-insensitively):
+- `computeSuffixes(Map<String, String>)` — deduplicates by lowercased bare JID in sorted `TreeMap` order and assigns `#1`, `#2`, ... only on collisions (`size >= 2`). Unique and blank names are omitted.
+- `getSuffix(JID, Collection<JID>, Function<JID, String>)` — always includes `targetJid` in the candidate set and returns `#N` or `""`.
+- `formatFull(String, String)` — formats `displayName` with an optional ` #N` suffix.
 
-### 6.3 Audio-Wiedergabe (`saros.misc.sound.SoundPlayer`)
-Java-25-sichere Wiedergabe über `javax.sound.sampled` (`AudioSystem`, `AudioInputStream`, `SourceDataLine`):
-- Vorabprüfung `file == null || !file.isFile() || !file.canRead()`.
-- Abfangen von `UnsupportedAudioFileException`, `IOException`, `LineUnavailableException` und allgemeiner `Exception` beim Öffnen/Zugriff auf das Audiosystem.
-- `audioLine.start()` liegt innerhalb des `try`-Blocks; `audioLine.drain()` läuft **nur** bei regulärem EOF (`completed == true`), damit Fehlerzustände nicht hängen oder das Schließen verhindern; `audioLine.close()` und `IOUtils.closeQuietly(audioInputStream)` sind in verschachtelten `finally`-Blöcken voneinander isoliert.
-
----
-
-## 7. Chat & Dateiübertragung
-
-- **Session-Chat (`MultiUserChatService`, `MultiUserChat`, `MultiUserChatPreferences`, `MultiUserChatStateManager`):** Verwaltet den XMPP-Multi-User-Chat einer aktiven Session per automatischer Service-Discovery (kein benutzerdefiniertes MUC-Server-UI in den Clients).
-- **1-on-1-Chat (`SingleUserChatService`, `SingleUserChat`):** Direkter XMPP-Chat zwischen Kontakten auch außerhalb von Sessions; gemeinsame Basis `AbstractChat`, `AbstractChatService`, `ChatHistory`, `ChatElement`, `IChat`, `IChatService`.
-- **Direkte XMPP-Dateiübertragung (`XMPPFileTransferManager`, `XMPPFileTransfer`, `XMPPFileTransferRequest`):** Unterstützt ausgehende Dateien (`fileSendStart`) und Streams (`streamSendStart`) sowie eingehende Transfers über erwartete Request-IDs (`addExpectedTransferRequest`) oder einen globalen Default-Handler (`setDefaultHandler`) — sowohl innerhalb als auch außerhalb aktiver Sessions und stets unter Berücksichtigung des konfigurierten Relay-/IBB-Transports (`FileTransferNegotiator.IBB_ONLY`).
+### 6.3 Audio Playback (`saros.misc.sound.SoundPlayer`)
+Java 25-safe playback via `javax.sound.sampled` (`AudioSystem`, `AudioInputStream`, `SourceDataLine`):
+- Pre-check `file == null || !file.isFile() || !file.canRead()`.
+- Catches `UnsupportedAudioFileException`, `IOException`, `LineUnavailableException`, and general `Exception` when opening files or accessing the audio subsystem.
+- Runs `audioLine.start()` inside the `try` block, calls `audioLine.drain()` **only** after normal EOF (`completed == true`) so error states do not hang or prevent closing, and isolates `audioLine.close()` and `IOUtils.closeQuietly(audioInputStream)` in nested `finally` blocks.
 
 ---
 
-## 8. Verweise auf verwandte Spezifikationen
+## 7. Chat & File Transfer
 
-- [`IDE_CONCEPT.md`](IDE_CONCEPT.md) — Gemeinsames UI-, Editor-, Dialog- und Settings-Konzept über Eclipse, IntelliJ und VS Code / VSCodium (`saros.lsp`).
-- [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md) — Geplantes einheitliches 3-Wege-Pre-Sync- & Offline-Abweichungskonzept (P2P + Server).
-- [`../server/CONCEPT.md`](../server/CONCEPT.md) — Geplanter headless Standalone Saros Host Server (Rollen, ACLs, Audit-Log, Snapshots/Rollback, Pterodactyl-CLI).
+- **Session chat (`MultiUserChatService`, `MultiUserChat`, `MultiUserChatPreferences`, `MultiUserChatStateManager`):** Manages the active session's XMPP Multi-User Chat using automatic service discovery (no custom MUC server UI in clients).
+- **1-on-1 chat (`SingleUserChatService`, `SingleUserChat`):** Direct XMPP chat between contacts inside or outside sessions; shared base classes `AbstractChat`, `AbstractChatService`, `ChatHistory`, `ChatElement`, `IChat`, `IChatService`.
+- **Direct XMPP file transfer (`XMPPFileTransferManager`, `XMPPFileTransfer`, `XMPPFileTransferRequest`):** Supports outgoing files (`fileSendStart`) and streams (`streamSendStart`) as well as incoming transfers via expected request IDs (`addExpectedTransferRequest`) or a default handler (`setDefaultHandler`) — both inside and outside active sessions, always honoring the configured relay/IBB transport (`FileTransferNegotiator.IBB_ONLY`).
+
+---
+
+## 8. Related Specifications
+
+- [`IDE_CONCEPT.md`](IDE_CONCEPT.md) — Shared UI, editor, dialog, and settings contract across Eclipse, IntelliJ, and VS Code / VSCodium (`saros.lsp`).
+- [`SYNC_CONCEPT.md`](SYNC_CONCEPT.md) — Planned unified 3-way Pre-Sync and offline divergence workflow (P2P + Server).
+- [`../server/CONCEPT.md`](../server/CONCEPT.md) — Planned headless Standalone Saros Host Server (roles, ACLs, audit log, snapshots/rollback, Pterodactyl CLI).

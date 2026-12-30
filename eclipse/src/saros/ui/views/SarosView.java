@@ -22,11 +22,13 @@ import org.eclipse.jface.viewers.ISelection;
 import org.eclipse.jface.viewers.Viewer;
 import org.eclipse.jface.window.Window;
 import org.eclipse.swt.SWT;
+import org.eclipse.swt.custom.CTabFolder;
 import org.eclipse.swt.custom.SashForm;
 import org.eclipse.swt.events.ControlEvent;
 import org.eclipse.swt.events.ControlListener;
 import org.eclipse.swt.events.MouseAdapter;
 import org.eclipse.swt.events.MouseEvent;
+import org.eclipse.swt.graphics.Color;
 import org.eclipse.swt.graphics.Point;
 import org.eclipse.swt.layout.FillLayout;
 import org.eclipse.swt.layout.GridData;
@@ -155,7 +157,7 @@ public class SarosView extends ViewPart {
 
         @Override
         public void partVisible(IWorkbenchPartReference partRef) {
-          // do nothing
+          scheduleSyncToolbarBackground();
         }
 
         @Override
@@ -181,6 +183,7 @@ public class SarosView extends ViewPart {
                       }
                     });
           }
+          scheduleSyncToolbarBackground();
         }
 
         @Override
@@ -190,12 +193,12 @@ public class SarosView extends ViewPart {
 
         @Override
         public void partBroughtToTop(IWorkbenchPartReference partRef) {
-          // do nothing
+          scheduleSyncToolbarBackground();
         }
 
         @Override
         public void partActivated(IWorkbenchPartReference partRef) {
-          // do nothing
+          scheduleSyncToolbarBackground();
         }
       };
 
@@ -317,6 +320,8 @@ public class SarosView extends ViewPart {
     leftComposite = new Composite(parent, SWT.NONE);
     leftComposite.setLayout(LayoutUtils.createGridLayout());
     leftComposite.setLayoutData(new GridData(SWT.FILL, SWT.FILL, true, true));
+    leftComposite.addListener(SWT.Skin, e -> scheduleSyncToolbarBackground());
+    leftComposite.addListener(SWT.Resize, e -> scheduleSyncToolbarBackground());
 
     ConnectionStateComposite connectionStateComposite =
         new ConnectionStateComposite(leftComposite, SWT.NONE);
@@ -394,6 +399,72 @@ public class SarosView extends ViewPart {
     contactsService.addListener(contactsUpdate);
 
     getViewSite().getPage().addPartListener(partListener);
+    scheduleSyncToolbarBackground();
+  }
+
+  private void scheduleSyncToolbarBackground() {
+    if (leftComposite == null || leftComposite.isDisposed()) {
+      return;
+    }
+    Display display = leftComposite.getDisplay();
+    if (display == null || display.isDisposed()) {
+      return;
+    }
+    display.asyncExec(
+        () -> {
+          if (leftComposite != null && !leftComposite.isDisposed()) {
+            syncToolbarBackground();
+          }
+        });
+  }
+
+  private void syncToolbarBackground() {
+    if (leftComposite == null || leftComposite.isDisposed()) {
+      return;
+    }
+    CTabFolder tabFolder = null;
+    Composite cursor = leftComposite.getParent();
+    while (cursor != null && !cursor.isDisposed()) {
+      if (cursor instanceof CTabFolder) {
+        tabFolder = (CTabFolder) cursor;
+        break;
+      }
+      cursor = cursor.getParent();
+    }
+    if (tabFolder == null || tabFolder.isDisposed()) {
+      return;
+    }
+    Control topRight = tabFolder.getTopRight();
+    if (topRight == null || topRight.isDisposed()) {
+      return;
+    }
+    Color tabBg = tabFolder.getBackground();
+    Color tabFg = tabFolder.getForeground();
+    if (tabBg == null || tabBg.isDisposed()) {
+      return;
+    }
+    applyToolbarBackground(topRight, tabBg, (tabFg != null && !tabFg.isDisposed()) ? tabFg : null);
+  }
+
+  private static void applyToolbarBackground(Control control, Color bg, Color fg) {
+    if (control == null || control.isDisposed()) {
+      return;
+    }
+    if (!bg.equals(control.getBackground())) {
+      control.setBackground(bg);
+    }
+    if (fg != null && !fg.equals(control.getForeground())) {
+      control.setForeground(fg);
+    }
+    if (control instanceof Composite) {
+      Composite composite = (Composite) control;
+      if (composite.getBackgroundMode() != SWT.INHERIT_FORCE) {
+        composite.setBackgroundMode(SWT.INHERIT_FORCE);
+      }
+      for (Control child : composite.getChildren()) {
+        applyToolbarBackground(child, bg, fg);
+      }
+    }
   }
 
   protected void addToolBarItems(IToolBarManager toolBar) {

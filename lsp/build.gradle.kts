@@ -5,6 +5,7 @@ plugins {
 }
 
 val versionQualifier = ext.get("versionQualifier")
+val sarosVersion = ext.get("sarosVersion") as String
 val log4j2ApiVersion = ext.get("log4j2ApiVersion") as String
 val log4j2CoreVersion = ext.get("log4j2CoreVersion") as String
 val log4j2BridgeVersion = ext.get("log4j2BridgeVersion") as String
@@ -37,7 +38,7 @@ sourceSets {
 }
 
 tasks.jar {
-    val jarVersion = "0.3.0$versionQualifier"
+    val jarVersion = "$sarosVersion$versionQualifier"
     manifest {
         attributes(
             mapOf(
@@ -49,7 +50,7 @@ tasks.jar {
 }
 
 tasks.shadowJar {
-    val jarVersion = "0.3.0$versionQualifier"
+    val jarVersion = "$sarosVersion$versionQualifier"
     archiveBaseName.set("saros.lsp")
     archiveClassifier.set("")
     archiveVersion.set("")

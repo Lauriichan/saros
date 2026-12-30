@@ -19,6 +19,7 @@ import saros.session.internal.ChangeColorManager;
 import saros.session.internal.DeletionAcknowledgmentDispatcher;
 import saros.session.internal.LeaveAndKickHandler;
 import saros.session.internal.PermissionManager;
+import saros.session.internal.SessionInfoExchange;
 import saros.session.internal.UserInformationHandler;
 import saros.session.internal.timeout.ClientSessionTimeoutHandler;
 import saros.session.internal.timeout.ServerSessionTimeoutHandler;
@@ -68,6 +69,7 @@ public class SarosCoreSessionContextFactory implements ISarosSessionContextFacto
     container.addComponent(FollowModeBroadcaster.class);
     container.addComponent(LeaveAndKickHandler.class);
     container.addComponent(PermissionManager.class);
+    container.addComponent(SessionInfoExchange.class);
     container.addComponent(StopManager.class);
     container.addComponent(UserEditorStateManager.class);
     container.addComponent(UserInformationHandler.class);

@@ -83,11 +83,11 @@
       displayName="Saros"/>
 
     <toolWindow id="Saros" icon="/icons/saros/saros_misc.png"
-      anchor="left" secondary="true"
+      anchor="right" secondary="false"
       factoryClass="saros.intellij.ui.SarosToolWindowFactory"/>
 
     <toolWindow id="Saros Chat" icon="/icons/saros/saros_misc.png"
-      anchor="bottom" secondary="true"
+      anchor="right" secondary="true"
       factoryClass="saros.intellij.ui.SarosChatToolWindowFactory"
       canCloseContents="false"/>
 

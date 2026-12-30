@@ -4,6 +4,7 @@ import com.intellij.icons.AllIcons;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.fileTypes.FileType;
 import com.intellij.openapi.fileTypes.FileTypeManager;
+import com.intellij.openapi.fileTypes.UnknownFileType;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
 import com.intellij.ui.ColoredTreeCellRenderer;
@@ -191,8 +192,8 @@ public class SessionAndContactsTreeView extends Tree implements Disposable {
         }
       };
 
-  private final InfoManager.InfoListener infoListener =
-      (contact, key, value) -> {
+  private final InfoManager.JidInfoListener infoListener =
+      (jid, key, value) -> {
         if (!PreferenceConstants.USER_COLOR_HEX_KEY.equals(key)) {
           return;
         }
@@ -245,7 +246,7 @@ public class SessionAndContactsTreeView extends Tree implements Disposable {
     connectionHandler.addConnectionStateListener(connectionStateListener);
     xmppContactsService.addListener(contactsUpdateListener);
     if (infoManager != null) {
-      infoManager.addInfoListener(infoListener);
+      infoManager.addJidInfoListener(infoListener);
     }
 
     /* show correct initial state */
@@ -268,13 +269,23 @@ public class SessionAndContactsTreeView extends Tree implements Disposable {
     if (!editorInfo.isSharedFile()) {
       return AllIcons.General.Information;
     }
+    Icon resolved = editorInfo.getResolvedIcon();
+    if (resolved != null) {
+      return resolved;
+    }
     String fileName = editorInfo.file.getName();
     if (fileName == null || fileName.isEmpty()) {
       return AllIcons.FileTypes.Any_type;
     }
     try {
       FileType fileType = FileTypeManager.getInstance().getFileTypeByFileName(fileName);
+      if (fileType == UnknownFileType.INSTANCE) {
+        return AllIcons.FileTypes.Text;
+      }
       Icon icon = fileType != null ? fileType.getIcon() : null;
+      if (icon == AllIcons.FileTypes.Unknown) {
+        return AllIcons.FileTypes.Text;
+      }
       return icon != null ? icon : AllIcons.FileTypes.Any_type;
     } catch (RuntimeException ignored) {
       return AllIcons.FileTypes.Any_type;
@@ -307,7 +318,7 @@ public class SessionAndContactsTreeView extends Tree implements Disposable {
     connectionHandler.removeConnectionStateListener(connectionStateListener);
     xmppContactsService.removeListener(contactsUpdateListener);
     if (infoManager != null) {
-      infoManager.removeInfoListener(infoListener);
+      infoManager.removeJidInfoListener(infoListener);
     }
   }
 

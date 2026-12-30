@@ -156,6 +156,164 @@ public class InfoManagerTest {
             new JID("stranger@example.com/Other"), PreferenceConstants.USER_COLOR_HEX_KEY));
   }
 
+  @Test
+  public void testJidInfoListenerNotifiedAndEchoesLocalInfoForNonRosterParticipant() {
+    JID aliceJID = new JID("alice@example.com/Saros");
+    JID strangerJID = new JID("Stranger@Example.COM/Saros");
+
+    FakeConnectionFactoryResult result =
+        FakeConnectionFactory.createConnections(aliceJID, strangerJID).get();
+    IReceiver aliceReceiver = result.getReceiver(aliceJID);
+    ITransmitter aliceTransmitter = result.getTransmitter(aliceJID);
+    IReceiver strangerReceiver = result.getReceiver(strangerJID);
+
+    List<Map<String, String>> echoedToStranger = new ArrayList<>();
+    strangerReceiver.addPacketListener(
+        packet -> {
+          InfoExchangeExtension payload = InfoExchangeExtension.PROVIDER.getPayload(packet);
+          if (payload != null) {
+            echoedToStranger.add(payload.getData());
+          }
+        },
+        InfoExchangeExtension.PROVIDER.getIQFilter());
+
+    XMPPContactsService contactsService = EasyMock.createNiceMock(XMPPContactsService.class);
+    EasyMock.expect(contactsService.getContact(EasyMock.anyObject(String.class)))
+        .andStubReturn(Optional.empty());
+    EasyMock.expect(contactsService.getAllContacts()).andStubReturn(Collections.emptyList());
+    EasyMock.replay(contactsService);
+
+    PreferenceStore store = new PreferenceStore();
+    Preferences prefs = new Preferences(store) {};
+    prefs.setFavoriteColorHex("#ff00aa");
+
+    InfoManager infoManager =
+        new InfoManager(aliceReceiver, aliceTransmitter, contactsService, prefs);
+
+    List<String> events = new ArrayList<>();
+    InfoManager.JidInfoListener listener =
+        (jid, key, value) -> events.add(jid.getBase() + ":" + key + "=" + value);
+    infoManager.addJidInfoListener(listener);
+
+    IQ first =
+        InfoExchangeExtension.PROVIDER.createIQ(
+            new InfoExchangeExtension(
+                Collections.singletonMap(PreferenceConstants.USER_COLOR_HEX_KEY, "#112233")));
+    first.setType(IQ.Type.SET);
+    first.setFrom(strangerJID.getRAW());
+    first.setTo(aliceJID.getRAW());
+    aliceReceiver.processPacket(first);
+
+    assertEquals(1, events.size());
+    assertEquals("stranger@example.com:color_hex=#112233", events.get(0).toLowerCase());
+    assertEquals(1, echoedToStranger.size());
+    assertEquals("#FF00AA", echoedToStranger.get(0).get(PreferenceConstants.USER_COLOR_HEX_KEY));
+
+    // Duplicate value neither fires listener nor echoes again
+    aliceReceiver.processPacket(first);
+    assertEquals(1, events.size());
+    assertEquals(1, echoedToStranger.size());
+
+    // Changed value fires listener without duplicating initial echo
+    IQ second =
+        InfoExchangeExtension.PROVIDER.createIQ(
+            new InfoExchangeExtension(
+                Collections.singletonMap(PreferenceConstants.USER_COLOR_HEX_KEY, "#445566")));
+    second.setType(IQ.Type.SET);
+    second.setFrom(strangerJID.getRAW());
+    second.setTo(aliceJID.getRAW());
+    aliceReceiver.processPacket(second);
+
+    assertEquals(2, events.size());
+    assertEquals("stranger@example.com:color_hex=#445566", events.get(1).toLowerCase());
+    assertEquals(1, echoedToStranger.size());
+
+    // Removing listener stops further notifications
+    infoManager.removeJidInfoListener(listener);
+    IQ third =
+        InfoExchangeExtension.PROVIDER.createIQ(
+            new InfoExchangeExtension(
+                Collections.singletonMap(PreferenceConstants.USER_COLOR_HEX_KEY, "#778899")));
+    third.setType(IQ.Type.SET);
+    third.setFrom(strangerJID.getRAW());
+    third.setTo(aliceJID.getRAW());
+    aliceReceiver.processPacket(third);
+    assertEquals(2, events.size());
+  }
+
+  @Test
+  public void testRegisterUnregisterAndClearSessionPeerBroadcasts() {
+    JID aliceJID = new JID("alice@example.com/Saros");
+    JID strangerJID = new JID("stranger@example.com/Saros");
+    JID otherPeerJID = new JID("other@example.com/Saros");
+
+    FakeConnectionFactoryResult result =
+        FakeConnectionFactory.createConnections(aliceJID, strangerJID, otherPeerJID).get();
+    IReceiver aliceReceiver = result.getReceiver(aliceJID);
+    ITransmitter aliceTransmitter = result.getTransmitter(aliceJID);
+    IReceiver strangerReceiver = result.getReceiver(strangerJID);
+    IReceiver otherReceiver = result.getReceiver(otherPeerJID);
+
+    List<Map<String, String>> receivedByStranger = new ArrayList<>();
+    strangerReceiver.addPacketListener(
+        packet -> {
+          InfoExchangeExtension payload = InfoExchangeExtension.PROVIDER.getPayload(packet);
+          if (payload != null) {
+            receivedByStranger.add(payload.getData());
+          }
+        },
+        InfoExchangeExtension.PROVIDER.getIQFilter());
+
+    List<Map<String, String>> receivedByOther = new ArrayList<>();
+    otherReceiver.addPacketListener(
+        packet -> {
+          InfoExchangeExtension payload = InfoExchangeExtension.PROVIDER.getPayload(packet);
+          if (payload != null) {
+            receivedByOther.add(payload.getData());
+          }
+        },
+        InfoExchangeExtension.PROVIDER.getIQFilter());
+
+    XMPPContactsService contactsService = EasyMock.createNiceMock(XMPPContactsService.class);
+    EasyMock.expect(contactsService.getContact(EasyMock.anyObject(String.class)))
+        .andStubReturn(Optional.empty());
+    EasyMock.expect(contactsService.getAllContacts()).andStubReturn(Collections.emptyList());
+    EasyMock.replay(contactsService);
+
+    PreferenceStore store = new PreferenceStore();
+    Preferences prefs = new Preferences(store) {};
+    prefs.setFavoriteColorHex("#123456");
+
+    InfoManager infoManager =
+        new InfoManager(aliceReceiver, aliceTransmitter, contactsService, prefs);
+
+    // registerSessionPeer immediately sends localInfo
+    infoManager.registerSessionPeer(strangerJID);
+    infoManager.registerSessionPeer(otherPeerJID);
+    assertEquals(1, receivedByStranger.size());
+    assertEquals("#123456", receivedByStranger.get(0).get(PreferenceConstants.USER_COLOR_HEX_KEY));
+    assertEquals(1, receivedByOther.size());
+
+    // setLocalInfo broadcasts to registered non-roster session peers
+    infoManager.setLocalInfo(PreferenceConstants.USER_COLOR_HEX_KEY, "#ABCDEF");
+    assertEquals(2, receivedByStranger.size());
+    assertEquals("#ABCDEF", receivedByStranger.get(1).get(PreferenceConstants.USER_COLOR_HEX_KEY));
+    assertEquals(2, receivedByOther.size());
+
+    // unregisterSessionPeer stops broadcasting to that peer
+    infoManager.unregisterSessionPeer(strangerJID);
+    infoManager.setLocalInfo(PreferenceConstants.USER_COLOR_HEX_KEY, "#00FF00");
+    assertEquals(2, receivedByStranger.size());
+    assertEquals(3, receivedByOther.size());
+    assertEquals("#00FF00", receivedByOther.get(2).get(PreferenceConstants.USER_COLOR_HEX_KEY));
+
+    // clearSessionPeers stops broadcasting to remaining peers
+    infoManager.clearSessionPeers();
+    infoManager.setLocalInfo(PreferenceConstants.USER_COLOR_HEX_KEY, "#FF0000");
+    assertEquals(2, receivedByStranger.size());
+    assertEquals(3, receivedByOther.size());
+  }
+
   private static void sendInfo(IReceiver receiver, JID to, String key, String value) {
     IQ iq =
         InfoExchangeExtension.PROVIDER.createIQ(

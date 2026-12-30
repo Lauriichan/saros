@@ -225,7 +225,7 @@ public class VersionManagerTest {
 
     HashMap<String, String> info = new HashMap<>();
     info.put(VersionManager.VERSION_KEY, "16.0.1");
-    info.put(VersionManager.CORE_VERSION_KEY, "0.3.0");
+    info.put(VersionManager.CORE_VERSION_KEY, "18.0.0");
     InfoExchangeExtension exchange = new InfoExchangeExtension(info);
 
     IQ reply = InfoExchangeExtension.PROVIDER.createIQ(exchange);

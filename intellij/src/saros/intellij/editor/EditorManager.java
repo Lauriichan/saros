@@ -98,10 +98,8 @@ public class EditorManager extends AbstractActivityProducer implements IEditorMa
 
           if (editorActivity.getType() == Type.ACTIVATED) {
             annotationManager.removeSelectionAnnotationsForOtherFiles(user, file);
-            if (file != null) {
-              log.debug(file + " editor activity received " + editorActivity);
-              editorListenerDispatch.editorActivated(user, file);
-            }
+            log.debug(file + " editor activity received " + editorActivity);
+            editorListenerDispatch.editorActivated(user, file);
             return;
           }
 

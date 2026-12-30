@@ -2,6 +2,7 @@ plugins {
     id("org.jetbrains.intellij.platform") version "2.20.1"
 }
 
+val sarosVersion: String = (ext.get("sarosVersion") as String?) ?: "17.0.0"
 val versionQualifier: String = (ext.get("versionQualifier") as String?) ?: ""
 val intellijHome: String? = ext.get("intellijHome") as String?
 val intellijSandboxDir: String? = ext.get("intellijSandboxDir") as String?
@@ -55,7 +56,7 @@ intellijPlatform {
     pluginConfiguration {
         id = "saros.private"
         name = "Saros"
-        version = "0.3.0$versionQualifier"
+        version = "$sarosVersion$versionQualifier"
         ideaVersion {
             sinceBuild = "263"
             untilBuild = "263.*"

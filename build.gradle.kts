@@ -176,10 +176,12 @@ subprojects {
      */
     val intellijHome: String? by project
     val versionQualifier: String? by project
+    val sarosVersion: String by project
 
     projectToConf.extra["intellijHome"] = intellijHome ?: System.getenv("INTELLIJ_HOME")
     projectToConf.extra["intellijSandboxDir"] = System.getenv("SAROS_INTELLIJ_SANDBOX") ?: ""
     projectToConf.extra["versionQualifier"] = if (versionQualifier.isNullOrBlank()) "" else ".$versionQualifier"
+    projectToConf.extra["sarosVersion"] = sarosVersion
 }
 
 tasks {

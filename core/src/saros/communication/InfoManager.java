@@ -2,6 +2,7 @@ package saros.communication;
 
 import java.io.IOException;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -11,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 import org.apache.log4j.Logger;
 import org.jivesoftware.smack.PacketListener;
 import org.jivesoftware.smack.filter.AndFilter;
@@ -46,11 +48,22 @@ public class InfoManager {
     void infoChanged(XMPPContact contact, String key, String value);
   }
 
+  /**
+   * Listener notified when a remote peer's advertised info key/value changes (including non-roster
+   * session participants).
+   */
+  @FunctionalInterface
+  public interface JidInfoListener {
+    void infoChanged(JID jid, String key, String value);
+  }
+
   private final ConcurrentHashMap<String, String> localInfo = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<XMPPContact, ClientInfo> remoteInfo = new ConcurrentHashMap<>();
   private final ConcurrentHashMap<String, ClientInfo> remoteInfoByBareJid =
       new ConcurrentHashMap<>();
+  private final Set<JID> sessionPeerJids = ConcurrentHashMap.newKeySet();
   private final List<InfoListener> listeners = new CopyOnWriteArrayList<>();
+  private final List<JidInfoListener> jidListeners = new CopyOnWriteArrayList<>();
 
   private final PacketListener infoListener =
       packet -> {
@@ -70,6 +83,7 @@ public class InfoManager {
         } else if (updateType == UpdateType.NOT_CONNECTED) {
           remoteInfo.clear();
           remoteInfoByBareJid.clear();
+          sessionPeerJids.clear();
         }
       };
 
@@ -167,7 +181,49 @@ public class InfoManager {
         }
       }
     }
-    for (XMPPContact contact : targets) sendInfo(contact);
+    Set<String> sentFullJids = new HashSet<>();
+    for (XMPPContact contact : targets) {
+      contact
+          .getSarosJid()
+          .ifPresent(
+              sarosJid -> {
+                if (sentFullJids.add(sarosJid.toString().toLowerCase(Locale.ROOT))) {
+                  sendInfo(sarosJid);
+                }
+              });
+    }
+    for (JID peerJid : sessionPeerJids) {
+      if (peerJid != null
+          && !peerJid.isBareJID()
+          && sentFullJids.add(peerJid.toString().toLowerCase(Locale.ROOT))) {
+        sendInfo(peerJid);
+      }
+    }
+  }
+
+  /**
+   * Registers a resource-qualified session peer so local info updates (such as {@code color_hex})
+   * are immediately sent to non-roster participants as well.
+   */
+  public void registerSessionPeer(JID fullJid) {
+    if (fullJid == null || fullJid.isBareJID()) {
+      return;
+    }
+    sessionPeerJids.add(fullJid);
+    sendInfo(fullJid);
+  }
+
+  /** Unregisters a previously registered session peer. */
+  public void unregisterSessionPeer(JID fullJid) {
+    if (fullJid == null) {
+      return;
+    }
+    sessionPeerJids.remove(fullJid);
+  }
+
+  /** Clears all registered session peers. */
+  public void clearSessionPeers() {
+    sessionPeerJids.clear();
   }
 
   public void addInfoListener(InfoListener listener) {
@@ -180,9 +236,20 @@ public class InfoManager {
     listeners.remove(listener);
   }
 
+  public void addJidInfoListener(JidInfoListener listener) {
+    if (listener != null) {
+      jidListeners.add(listener);
+    }
+  }
+
+  public void removeJidInfoListener(JidInfoListener listener) {
+    jidListeners.remove(listener);
+  }
+
   private void handleInfo(Packet packet) {
     String from = packet.getFrom();
-    String bareKey = (from != null && !from.isEmpty()) ? normalizeBareJid(new JID(from)) : null;
+    JID fromJid = (from != null && !from.isEmpty()) ? new JID(from) : null;
+    String bareKey = fromJid != null ? normalizeBareJid(fromJid) : null;
 
     InfoExchangeExtension info = InfoExchangeExtension.PROVIDER.getPayload(packet);
     if (info == null) {
@@ -193,36 +260,50 @@ public class InfoManager {
     log.debug("received: " + info.getData());
     Map<String, String> newData = info.getData();
     ClientInfo newClientInfo = new ClientInfo(newData);
-    if (bareKey != null) {
-      remoteInfoByBareJid.put(bareKey, newClientInfo);
+    ClientInfo previousByJid =
+        bareKey != null ? remoteInfoByBareJid.put(bareKey, newClientInfo) : null;
+
+    if (fromJid != null && !jidListeners.isEmpty()) {
+      JID bareJid = fromJid.getBareJID();
+      notifyInfoDiff(
+          newData, previousByJid, (key, value) -> notifyJidInfoChanged(bareJid, key, value));
     }
 
     Optional<XMPPContact> contact = contactsService.getContact(from);
-    if (!contact.isPresent()) return;
+    if (contact.isPresent()) {
+      XMPPContact sender = contact.get();
+      ClientInfo previous = remoteInfo.put(sender, newClientInfo);
 
-    XMPPContact sender = contact.get();
-    ClientInfo previous = remoteInfo.put(sender, newClientInfo);
-
-    if (!listeners.isEmpty()) {
-      for (Map.Entry<String, String> entry : newData.entrySet()) {
-        String key = entry.getKey();
-        String newValue = entry.getValue();
-        String oldValue = previous != null ? previous.getInfo(key) : null;
-        if (!Objects.equals(oldValue, newValue)) {
-          notifyInfoChanged(sender, key, newValue);
-        }
-      }
-      if (previous != null) {
-        for (String oldKey : previous.infos.keySet()) {
-          if (!newData.containsKey(oldKey)) {
-            notifyInfoChanged(sender, oldKey, null);
-          }
-        }
+      if (!listeners.isEmpty()) {
+        notifyInfoDiff(newData, previous, (key, value) -> notifyInfoChanged(sender, key, value));
       }
     }
 
-    if (previous == null && !localInfo.isEmpty()) {
-      sendInfo(sender);
+    if (previousByJid == null && !localInfo.isEmpty()) {
+      if (contact.isPresent()) {
+        sendInfo(contact.get());
+      } else if (fromJid != null && !fromJid.isBareJID()) {
+        sendInfo(fromJid);
+      }
+    }
+  }
+
+  private static void notifyInfoDiff(
+      Map<String, String> newData, ClientInfo previous, BiConsumer<String, String> consumer) {
+    for (Map.Entry<String, String> entry : newData.entrySet()) {
+      String key = entry.getKey();
+      String newValue = entry.getValue();
+      String oldValue = previous != null ? previous.getInfo(key) : null;
+      if (!Objects.equals(oldValue, newValue)) {
+        consumer.accept(key, newValue);
+      }
+    }
+    if (previous != null) {
+      for (String oldKey : previous.infos.keySet()) {
+        if (!newData.containsKey(oldKey)) {
+          consumer.accept(oldKey, null);
+        }
+      }
     }
   }
 
@@ -232,6 +313,16 @@ public class InfoManager {
         listener.infoChanged(contact, key, value);
       } catch (RuntimeException e) {
         log.error("error notifying InfoListener " + listener, e);
+      }
+    }
+  }
+
+  private void notifyJidInfoChanged(JID bareJid, String key, String value) {
+    for (JidInfoListener listener : jidListeners) {
+      try {
+        listener.infoChanged(bareJid, key, value);
+      } catch (RuntimeException e) {
+        log.error("error notifying JidInfoListener " + listener, e);
       }
     }
   }
@@ -246,16 +337,22 @@ public class InfoManager {
    * @param contact
    */
   public void sendInfo(XMPPContact contact) {
-    String sarosJid = contact.getSarosJid().map(JID::toString).orElse(null);
-    if (sarosJid == null) return;
+    if (contact == null) return;
+    contact.getSarosJid().ifPresent(this::sendInfo);
+  }
+
+  /** Sends Info Packet to a resource-qualified JID (supports non-roster session participants). */
+  public void sendInfo(JID fullJid) {
+    if (fullJid == null || fullJid.isBareJID()) return;
+    String to = fullJid.toString();
 
     IQ packet = InfoExchangeExtension.PROVIDER.createIQ(new InfoExchangeExtension(localInfo));
     packet.setType(IQ.Type.SET);
-    packet.setTo(sarosJid);
+    packet.setTo(to);
     try {
       transmitter.sendPacket(packet);
     } catch (IOException e) {
-      log.error("could not send info packet to " + sarosJid, e);
+      log.error("could not send info packet to " + to, e);
     }
   }
 }

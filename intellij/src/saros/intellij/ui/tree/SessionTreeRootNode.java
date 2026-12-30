@@ -1,7 +1,15 @@
 package saros.intellij.ui.tree;
 
+import com.intellij.icons.AllIcons;
 import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.Application;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ReadAction;
+import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.Disposer;
+import com.intellij.openapi.util.Iconable;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.util.IconUtil;
 import com.intellij.util.ui.UIUtil;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -9,19 +17,26 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Vector;
+import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import javax.swing.tree.DefaultMutableTreeNode;
 import javax.swing.tree.DefaultTreeModel;
 import javax.swing.tree.TreePath;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import saros.SarosPluginContext;
 import saros.editor.FollowModeManager;
 import saros.editor.IEditorManager;
 import saros.editor.IFollowModeListener;
 import saros.editor.ISharedEditorListener;
+import saros.editor.remote.EditorState;
+import saros.editor.remote.UserEditorState;
+import saros.editor.remote.UserEditorStateManager;
 import saros.filesystem.IFile;
 import saros.filesystem.IReferencePoint;
 import saros.intellij.IntellijApplicationLifecycle;
 import saros.intellij.editor.colorstorage.ColorManager;
+import saros.intellij.filesystem.VirtualFileConverter;
 import saros.intellij.ui.util.IconManager;
 import saros.intellij.ui.views.SarosMainPanelView;
 import saros.net.xmpp.contact.XMPPContactsService;
@@ -78,7 +93,7 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
       new ISharedEditorListener() {
         @Override
         public void editorActivated(User user, IFile file) {
-          if (user == null) {
+          if (user == null || user.isLocal()) {
             return;
           }
           UIUtil.invokeLaterIfNeeded(() -> updateActiveEditorNode(user, file));
@@ -86,7 +101,7 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
 
         @Override
         public void editorClosed(User user, IFile file) {
-          if (user == null) {
+          if (user == null || user.isLocal()) {
             return;
           }
           UIUtil.invokeLaterIfNeeded(
@@ -220,15 +235,42 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
     }
   }
 
-  private void updateActiveEditorNode(User user, IFile file) {
-    DefaultMutableTreeNode nUser = userNodeList.get(user);
-    if (nUser == null) {
+  @Nullable
+  static IFile resolveInitialActiveFile(
+      @Nullable ISarosSession currentSession, @NotNull User user) {
+    if (currentSession == null) {
+      return null;
+    }
+    UserEditorStateManager stateManager =
+        currentSession.getComponent(UserEditorStateManager.class);
+    if (stateManager == null) {
+      return null;
+    }
+    UserEditorState userState = stateManager.getState(user);
+    if (userState == null) {
+      return null;
+    }
+    EditorState activeState = userState.getActiveEditorState();
+    return activeState != null ? activeState.getFile() : null;
+  }
+
+  static void applyActiveEditorUpdate(
+      @NotNull DefaultTreeModel treeModel,
+      @NotNull DefaultMutableTreeNode nUser,
+      @NotNull User user,
+      @Nullable IFile file) {
+    boolean hasExistingChild =
+        nUser.getChildCount() > 0
+            && ((DefaultMutableTreeNode) nUser.getChildAt(0)).getUserObject()
+                instanceof ActiveEditorInfo;
+    if (user.isLocal()) {
+      if (hasExistingChild) {
+        treeModel.removeNodeFromParent((DefaultMutableTreeNode) nUser.getChildAt(0));
+      }
       return;
     }
     ActiveEditorInfo info = new ActiveEditorInfo(user, file);
-    if (nUser.getChildCount() > 0
-        && ((DefaultMutableTreeNode) nUser.getChildAt(0)).getUserObject()
-            instanceof ActiveEditorInfo) {
+    if (hasExistingChild) {
       DefaultMutableTreeNode child = (DefaultMutableTreeNode) nUser.getChildAt(0);
       child.setUserObject(info);
       treeModel.nodeChanged(child);
@@ -236,7 +278,74 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
       DefaultMutableTreeNode child = new DefaultMutableTreeNode(info);
       treeModel.insertNodeInto(child, nUser, 0);
     }
-    treeView.expandPath(new TreePath(nUser.getPath()));
+  }
+
+  private void updateActiveEditorNode(User user, IFile file) {
+    DefaultMutableTreeNode nUser = userNodeList.get(user);
+    if (nUser == null) {
+      return;
+    }
+    applyActiveEditorUpdate(treeModel, nUser, user, file);
+    if (nUser.getChildCount() > 0) {
+      DefaultMutableTreeNode child = (DefaultMutableTreeNode) nUser.getChildAt(0);
+      if (child.getUserObject() instanceof ActiveEditorInfo) {
+        resolveFileIconAsync(child, (ActiveEditorInfo) child.getUserObject());
+      }
+      treeView.expandPath(new TreePath(nUser.getPath()));
+    }
+  }
+
+  private void resolveFileIconAsync(
+      @NotNull DefaultMutableTreeNode child, @NotNull ActiveEditorInfo info) {
+    if (!info.isSharedFile()) {
+      return;
+    }
+    Application app = ApplicationManager.getApplication();
+    Project project = treeView != null ? treeView.getProject() : null;
+    if (app == null || project == null || project.isDisposed()) {
+      return;
+    }
+    IFile file = info.file;
+    app.executeOnPooledThread(
+        () -> {
+          if (project.isDisposed()) {
+            return;
+          }
+          Icon icon;
+          try {
+            icon =
+                ReadAction.compute(
+                    () -> {
+                      if (project.isDisposed()) {
+                        return null;
+                      }
+                      VirtualFile vf = VirtualFileConverter.convertToVirtualFile(file);
+                      if (vf == null || !vf.isValid()) {
+                        return null;
+                      }
+                      Icon computed = IconUtil.getIcon(vf, Iconable.ICON_FLAG_VISIBILITY, project);
+                      if (computed == null
+                          || (computed == AllIcons.FileTypes.Unknown
+                              && !vf.getFileType().isBinary())) {
+                        return AllIcons.FileTypes.Text;
+                      }
+                      return computed;
+                    });
+          } catch (RuntimeException ignored) {
+            return;
+          }
+          if (icon == null) {
+            return;
+          }
+          UIUtil.invokeLaterIfNeeded(
+              () -> {
+                if (project.isDisposed() || child.getUserObject() != info) {
+                  return;
+                }
+                info.setResolvedIcon(icon);
+                treeModel.nodeChanged(child);
+              });
+        });
   }
 
   /** Sets up the view in cases where there already is a running session when it is initialized. */
@@ -330,6 +439,13 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
   private void addUserNode(User user) {
     DefaultMutableTreeNode nUser = new DefaultMutableTreeNode(new UserInfo(user));
     userNodeList.put(user, nUser);
+    DefaultMutableTreeNode activeChild = null;
+    ActiveEditorInfo activeInfo = null;
+    if (!user.isLocal()) {
+      activeInfo = new ActiveEditorInfo(user, resolveInitialActiveFile(session, user));
+      activeChild = new DefaultMutableTreeNode(activeInfo);
+      nUser.add(activeChild);
+    }
     treeModel.insertNodeInto(nUser, this, getChildCount());
 
     sortNodes();
@@ -337,6 +453,12 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
     treeView.getContactTreeRootNode().hideContact(user.getJID());
 
     treeView.reloadModelNode(this);
+    if (!user.isLocal()) {
+      if (activeChild != null && activeInfo != null) {
+        resolveFileIconAsync(activeChild, activeInfo);
+      }
+      treeView.expandPath(new TreePath(nUser.getPath()));
+    }
   }
 
   /**
@@ -490,6 +612,7 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
   static class ActiveEditorInfo extends LeafInfo {
     final User user;
     final IFile file;
+    private volatile Icon resolvedIcon;
 
     ActiveEditorInfo(User user, IFile file) {
       super(
@@ -502,6 +625,15 @@ public class SessionTreeRootNode extends DefaultMutableTreeNode implements Dispo
 
     boolean isSharedFile() {
       return file != null;
+    }
+
+    @Nullable
+    Icon getResolvedIcon() {
+      return resolvedIcon;
+    }
+
+    void setResolvedIcon(@Nullable Icon resolvedIcon) {
+      this.resolvedIcon = resolvedIcon;
     }
   }
 }

@@ -469,6 +469,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         treeProvider.setSession(session);
         fileDecorationProvider.updateSession(session);
         collabManager.setSessionActive(session !== null);
+        if (session) {
+          collabManager.syncSessionFolders(session.sharedFolders.map((f) => f.path));
+        }
         collabManager.setFollowTarget(session?.followTargetJid ?? null);
         updateFollowStatusBar(session);
         chatProvider.setSessionActive(session !== null);
@@ -597,6 +600,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       treeProvider.setSession(e.session);
       fileDecorationProvider.updateSession(e.session);
       collabManager.setSessionActive(e.session !== null);
+      if (e.session) {
+        collabManager.syncSessionFolders(e.session.sharedFolders.map((f) => f.path));
+      }
       collabManager.setFollowTarget(e.session?.followTargetJid ?? null);
       updateFollowStatusBar(e.session);
       chatProvider.setSessionActive(e.session !== null);
@@ -1162,8 +1168,40 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         );
       }
     }),
+    vscode.commands.registerCommand('saros.inviteToSession', async (node?: SarosTreeNode) => {
+      if (!node || node.kind !== 'contact' || !(await ensureStarted())) {
+        return;
+      }
+      const session = treeProvider.getSession();
+      if (!session) {
+        void vscode.window.showWarningMessage('Start a Saros session first.');
+        return;
+      }
+      if (!session.isHost) {
+        void vscode.window.showWarningMessage('Only the session host can invite participants.');
+        return;
+      }
+      const targetBareLower = node.contact.bareJid.split('/')[0].trim().toLowerCase();
+      const alreadyInSession = session.participants.some(
+        (p) => (p.bareJid || p.jid.split('/')[0]).trim().toLowerCase() === targetBareLower
+      );
+      if (alreadyInSession) {
+        showInfoToast(`${node.contact.displayName} is already in the current session.`);
+        return;
+      }
+      const res = await client.invite([node.contact.bareJid]);
+      if (!res.ok) {
+        void vscode.window.showErrorMessage(`Invite failed: ${res.error ?? 'Unknown error'}`);
+      } else {
+        showInfoToast(`Invited ${node.contact.displayName} to the current session.`);
+      }
+    }),
     vscode.commands.registerCommand('saros.shareFolder', async (node?: SarosTreeNode) => {
       if (!node || node.kind !== 'contact' || !(await ensureStarted())) {
+        return;
+      }
+      if (treeProvider.getSession()) {
+        await vscode.commands.executeCommand('saros.inviteToSession', node);
         return;
       }
       const folders = vscode.workspace.workspaceFolders ?? [];

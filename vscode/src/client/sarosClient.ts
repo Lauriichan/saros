@@ -528,8 +528,8 @@ export class SarosLspClient implements vscode.Disposable {
     return this.request('saros/editor/close', { uri });
   }
 
-  public editorActivate(uri: string): Promise<{ ok: boolean }> {
-    return this.request('saros/editor/activate', { uri });
+  public editorActivate(uri: string | null): Promise<{ ok: boolean }> {
+    return this.request('saros/editor/activate', { uri: uri ?? '' });
   }
 
   public editorEdit(

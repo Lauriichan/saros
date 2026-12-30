@@ -321,8 +321,18 @@ public final class ColorManager {
       }
 
       InfoManager infoManager = context.getComponent(InfoManager.class);
+      if (infoManager == null) {
+        return null;
+      }
+
+      Optional<String> directHex =
+          infoManager.getRemoteInfo(user.getJID(), PreferenceConstants.USER_COLOR_HEX_KEY);
+      if (directHex.isPresent()) {
+        return parseHexColor(directHex.get());
+      }
+
       XMPPContactsService contactsService = context.getComponent(XMPPContactsService.class);
-      if (infoManager == null || contactsService == null) {
+      if (contactsService == null) {
         return null;
       }
 
